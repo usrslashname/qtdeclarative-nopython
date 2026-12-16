@@ -1,6 +1,5 @@
-#!/usr/bin/env python
-
-# Copyright (C) 2010, 2013-2017 Apple Inc. All rights reserved.
+#!/usr/bin/env perl
+# Copyright (C) 2026 usrslashname All rights reserved.
 # 
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -22,113 +21,161 @@
 # OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE. 
+# The original version of this script was written in Python by Apple.
+# This is a Perl translation of the original Python script.
+# AI was used in the making of this script but I did look at the output and clean it up a bit.
 
-import os
-import sys
+my $out_file = $ARGV[0];
+my $fh;
 
-types = {
-    "wordchar": { "UseTable" : True, "data": ['_', ('0','9'), ('A', 'Z'), ('a','z')]},
-    "wordUnicodeIgnoreCaseChar": { "UseTable" : False, "data": ['_', ('0', '9'), ('A', 'Z'), ('a', 'z'), 0x017f, 0x212a]},
-    "nonwordchar": { "UseTable" : True, "Inverse": "wordchar", "data": ['`', (0, ord('0') - 1), (ord('9') + 1, ord('A') - 1), (ord('Z') + 1, ord('_') - 1), (ord('z') + 1, 0x10ffff)]},
-    "nonwordUnicodeIgnoreCaseChar": { "UseTable" : False, "Inverse": "wordUnicodeIgnoreCaseChar", "data": ['`', (0, ord('0') - 1), (ord('9') + 1, ord('A') - 1), (ord('Z') + 1, ord('_') - 1), (ord('z') + 1, 0x017e), (0x0180, 0x2129), (0x212b, 0x10ffff)]},
-    "newline": { "UseTable" : False, "data": ['\n', '\r', 0x2028, 0x2029]},
-    "spaces": { "UseTable" : True, "data": [' ', ('\t', '\r'), 0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, (0x2000, 0x200a), 0xfeff]},
-    "nonspaces": { "UseTable" : True, "Inverse": "spaces", "data": [(0, ord('\t') - 1), (ord('\r') + 1, ord(' ') - 1), (ord(' ') + 1, 0x009f), (0x00a1, 0x167f), (0x1681, 0x180d), (0x180f, 0x1fff), (0x200b, 0x2027), (0x202a, 0x202e), (0x2030, 0x205e), (0x2060, 0x2fff), (0x3001, 0xfefe), (0xff00, 0x10ffff)]},
-    "digits": { "UseTable" : False, "data": [('0', '9')]},
-    "nondigits": { "UseTable" : False, "Inverse": "digits", "data": [(0, ord('0') - 1), (ord('9') + 1, 0x10ffff)] }
+if (defined $out_file) {
+    open($fh, '>', $out_file) or die "Cannot open $out_file: $!";
+} else {
+    $fh = \*STDOUT;
 }
-entriesPerLine = 50
-arrays = "";
-functions = "";
-emitTables = (len(sys.argv) < 2 or sys.argv[1] != "--no-tables")
 
-for name, classes in types.items():
-    ranges = [];
-    size = 0;
-    for _class in classes["data"]:
-        if type(_class) == str:
-            ranges.append((ord(_class), ord(_class)))
-        elif type(_class) == int:
-            ranges.append((_class, _class))
-        else:
-            (min, max) = _class;
-            if type(min) == str:
-                min = ord(min)
-            if type(max) == str:
-                max = ord(max)
-            if max > 0x7f and min <= 0x7f:
-                ranges.append((min, 0x7f))
-                min = 0x80
-            ranges.append((min,max))
-    ranges.sort();
+sub compile_ranges {
+    my ($set_ref) = @_;
+    my @cps = sort { $a <=> $b } keys %$set_ref;
+
+    my (@ascii_matches, @ascii_ranges, @uni_matches, @uni_ranges);
+    my $has_non_bmp = 0;
+
+    my $i = 0;
+    while ($i < @cps) {
+        my $start = $cps[$i];
+        my $end   = $start;
+        
+        while ($i + 1 < @cps && $cps[$i + 1] == $end + 1) {
+            last if $end == 0x7F;
+            
+            $i++;
+            $end = $cps[$i];
+        }
+        
+        $has_non_bmp = 1 if $end > 0xFFFF;
+
+        if ($end <= 0x7F) {
+            if ($start == $end) {
+                push @ascii_matches, $start;
+            } else {
+                push @ascii_ranges, [$start, $end];
+            }
+        } else {
+            if ($start == $end) {
+                push @uni_matches, $start;
+            } else {
+                push @uni_ranges, [$start, $end];
+            }
+        }
+        
+        $i++;
+    }
+
+    return (\@ascii_matches, \@ascii_ranges, \@uni_matches, \@uni_ranges, $has_non_bmp);
+}
+
+sub invert_set {
+    my ($set_ref) = @_;
+    my %inv;
     
-    if emitTables and classes["UseTable"] and (not "Inverse" in classes):
-        array = ("static const char _%sData[65536] = {\n" % name);
-        i = 0
-        for (min,max) in ranges:
-            while i < min:
-                i = i + 1
-                array += ('0,')
-                if (i % entriesPerLine == 0) and (i != 0):
-                    array += ('\n')
-            while i <= max:
-                i = i + 1
-                if (i == 65536):
-                    array += ("1")
-                else:
-                    array += ('1,')
-                if (i % entriesPerLine == 0) and (i != 0):
-                    array += ('\n')
-        while i < 0xffff:
-            array += ("0,")
-            i = i + 1;
-            if (i % entriesPerLine == 0) and (i != 0):
-                array += ('\n')
-        if i == 0xffff:
-            array += ("0")
-        array += ("\n};\n\n");
-        arrays += array
+    for my $cp (0x0000 .. 0x10FFFF) {
+        $inv{$cp} = 1 unless exists $set_ref->{$cp};
+    }
     
-    # Generate createFunction:
-    function = "";
-    function += ("std::unique_ptr<CharacterClass> %sCreate()\n" % name)
-    function += ("{\n")
-    if emitTables and classes["UseTable"]:
-        if "Inverse" in classes:
-            function += ("    auto characterClass = std::make_unique<CharacterClass>(_%sData, true);\n" % (classes["Inverse"]))
-        else:
-            function += ("    auto characterClass = std::make_unique<CharacterClass>(_%sData, false);\n" % (name))
-    else:
-        function += ("    auto characterClass = std::make_unique<CharacterClass>();\n")
-    hasNonBMPCharacters = False
-    for (min, max) in ranges:
-        if (min == max):
-            if (min > 127):
-                function += ("    characterClass->m_matchesUnicode.append(0x%04x);\n" % min)
-            else:
-                function += ("    characterClass->m_matches.append(0x%02x);\n" % min)
-            continue
-        if (min > 127) or (max > 127):
-            function += ("    characterClass->m_rangesUnicode.append(CharacterRange(0x%04x, 0x%04x));\n" % (min, max))
-        else:
-            function += ("    characterClass->m_ranges.append(CharacterRange(0x%02x, 0x%02x));\n" % (min, max))
-        if max >= 0x10000:
-            hasNonBMPCharacters = True
-    function += ("    characterClass->m_hasNonBMPCharacters = %s;\n" % ("true" if hasNonBMPCharacters else "false"))
-    function += ("    return characterClass;\n")
-    function += ("}\n\n")
-    functions += function
+    return \%inv;
+}
 
-if (len(sys.argv) > 1):
-    path = sys.argv[-1]
-    dirname = os.path.dirname(path)
-    if not os.path.isdir(dirname):
-        os.makedirs(dirname)
-    f = open(path, "w")
-    f.write(arrays)
-    f.write(functions)
-    f.close()
-else:
-    print(arrays)
-    print(functions)
+sub format_table {
+    my ($name, $set_ref) = @_;
+    my @vals = map { exists $set_ref->{$_} ? 1 : 0 } (0 .. 127);
+    my $out = "static const char ${name}[128] = {\n";
+    
+    for (my $row = 0; $row < 128; $row += 16) {
+        $out .= "    " . join(", ", @vals[$row .. $row + 15]) . ",\n";
+    }
+    
+    $out .= "};\n\n";
+    return $out;
+}
 
+sub emit_function {
+    my ($func_name, $set_ref, $table_name, $table_inverted, $is_anychar) = @_;
+    my ($am, $ar, $um, $ur, $non_bmp) = compile_ranges($set_ref);
+
+    print $fh "std::unique_ptr<CharacterClass> ${func_name}()\n{\n";
+    
+    if (defined $table_name) {
+        my $inv_str = $table_inverted ? 'true' : 'false';
+        
+        print $fh "    auto characterClass = std::make_unique<CharacterClass>(${table_name}, ${inv_str});\n";
+    } else {
+        print $fh "    auto characterClass = std::make_unique<CharacterClass>();\n";
+    }
+
+    for my $cp (@$am) {
+        printf $fh "    characterClass->m_matches.append(0x%02x);\n", $cp;
+    }
+    for my $r (@$ar) {
+        printf $fh "    characterClass->m_ranges.append(CharacterRange(0x%02x, 0x%02x));\n", $r->[0], $r->[1];
+    }
+    for my $cp (@$um) {
+        printf $fh "    characterClass->m_matchesUnicode.append(0x%04x);\n", $cp;
+    }
+    for my $r (@$ur) {
+        printf $fh "    characterClass->m_rangesUnicode.append(CharacterRange(0x%04x, 0x%04x));\n", $r->[0], $r->[1];
+    }
+    if ($non_bmp) {
+        print $fh "    characterClass->m_hasNonBMPCharacters = true;\n";
+    }
+    if ($is_anychar) {
+        print $fh "    characterClass->m_anyCharacter = true;\n";
+    }
+    print $fh "    return characterClass;\n}\n\n";
+}
+
+my (%anychar, %newline, %digits, %spaces, %wordchar, %word_icase);
+
+$anychar{$_} = 1 for (0x0000 .. 0x10FFFF);
+
+$newline{$_} = 1 for (0x0A, 0x0D, 0x2028, 0x2029);
+
+$digits{$_} = 1 for (0x30 .. 0x39);
+
+for my $cp (0x0000 .. 0x10FFFF) {
+    next if $cp >= 0xD800 && $cp <= 0xDFFF;
+    
+    if ($cp == 0x09 || $cp == 0x0A || $cp == 0x0B || $cp == 0x0C || $cp == 0x0D ||
+        $cp == 0x20 || $cp == 0xA0 || $cp == 0xFEFF || $cp == 0x2028 || $cp == 0x2029 ||
+        chr($cp) =~ /\p{Zs}/) {
+        $spaces{$cp} = 1;
+    }
+}
+
+$wordchar{$_} = 1 for (0x30 .. 0x39, 0x41 .. 0x5A, 0x5F, 0x61 .. 0x7A);
+
+%word_icase = (%wordchar, 0x017F => 1, 0x212A => 1);
+
+print $fh "/* Auto-generated by create_regex_tables */\n";
+print $fh "#include \"config.h\"\n";
+print $fh "#include \"YarrPattern.h\"\n\n";
+print $fh "namespace JSC { namespace Yarr {\n\n";
+
+print $fh format_table("digitsTable", \%digits);
+print $fh format_table("spacesTable", \%spaces);
+print $fh format_table("wordcharTable", \%wordchar);
+
+emit_function("anycharCreate", \%anychar, undef, 0, 1);
+emit_function("newlineCreate", \%newline, undef, 0, 0);
+emit_function("digitsCreate", \%digits, "digitsTable", 0, 0);
+emit_function("spacesCreate", \%spaces, "spacesTable", 0, 0);
+emit_function("wordcharCreate", \%wordchar, "wordcharTable", 0, 0);
+emit_function("wordUnicodeIgnoreCaseCharCreate", \%word_icase, "wordcharTable", 0, 0);
+
+emit_function("nondigitsCreate", invert_set(\%digits), "digitsTable", 1, 0);
+emit_function("nonspacesCreate", invert_set(\%spaces), "spacesTable", 1, 0);
+emit_function("nonwordcharCreate", invert_set(\%wordchar), "wordcharTable", 1, 0);
+emit_function("nonwordUnicodeIgnoreCaseCharCreate", invert_set(\%word_icase), "wordcharTable", 1, 0);
+
+print $fh "} } // namespace JSC::Yarr\n";
+close($fh) if defined $out_file;
