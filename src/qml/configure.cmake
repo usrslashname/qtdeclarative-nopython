@@ -11,11 +11,17 @@
 
 
 qt_find_package(LTTngUST PROVIDED_TARGETS LTTng::UST MODULE_NAME qml QMAKE_LIB lttng-ust)
-qt_find_package(Python MODULE REQUIRED)
+qt_find_package(Python MODULE MARK_OPTIONAL)
+qt_find_package(Perl REQUIRED)
+
 if(Python_Interpreter_FOUND)
     # Need to make it globally available to the project
     set(QT_INTERNAL_DECLARATIVE_PYTHON "${Python_EXECUTABLE}" CACHE STRING "" FORCE)
 endif()
+
+if(Perl_FOUND)
+    set(QT_INTERNAL_DECLARATIVE_PERL "${Perl_EXECUTABLE}" CACHE STRING "" FORCE)
+endif()    
 
 #### Tests
 
@@ -192,6 +198,11 @@ qt_feature("qml-python" PRIVATE
     CONDITION Python_Interpreter_FOUND
 )
 
+qt_feature("qml-perl" PRIVATE
+    LABEL "perl"
+    CONDITION Perl_FOUND
+)    
+
 qt_feature("qmlcontextpropertydump" PRIVATE
     LABEL "qmlcontextpropertydump"
     PURPOSE "Enables qmlcontextpropertydump tooling"
@@ -216,6 +227,6 @@ qt_configure_add_summary_entry(ARGS "qml-designsupport")
 qt_configure_end_summary_section() # end of "Qt Qml" section
 qt_configure_add_report_entry(
     TYPE ERROR
-    MESSAGE "Python is required to build QtQml."
-    CONDITION NOT QT_FEATURE_qml_python
+    MESSAGE "Perl is required to build Qtdeclarative-nopython."
+    CONDITION NOT QT_FEATURE_qml_perl
 )
