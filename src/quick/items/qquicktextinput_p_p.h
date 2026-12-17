@@ -24,8 +24,6 @@
 #include <QtGui/qstylehints.h>
 #include <private/qlazilyallocated_p.h>
 
-#include "qplatformdefs.h"
-
 #include <memory>
 
 //
@@ -504,6 +502,7 @@ private:
 
     bool separateSelection();
     void deleteStartOfWord();
+    void deleteStartOfLine();
     void deleteEndOfWord();
     void deleteEndOfLine();
 
