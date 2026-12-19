@@ -7,19 +7,15 @@ import Qt.labs.StyleKit
 Style {
     id: style
 
-    fonts {
-        system {
-            family: "Courier New"
-            pointSize: 12
-        }
-        textField.bold: true
-        label.bold: true
-    }
-
     control {
         // 'control' is the fallback for all the controls. Any properties that are not
         // overridden by a specific control underneath will be read from here instead.
         padding: 8
+
+        text.font {
+            family: "Courier New"
+            pointSize: 12
+        }
 
         background {
             // Disable drop shadow on the background by default, and enable it per
@@ -153,7 +149,7 @@ Style {
     groupBox {
         background.topMargin: 20
         background.height: 30
-        text.bold: true
+        text.font.bold: true
     }
 
     menu {
@@ -166,7 +162,7 @@ Style {
     }
 
     menuBarItem {
-        text.bold: true
+        text.font.bold: true
         background {
             height: 30
             width: 30
@@ -273,6 +269,10 @@ Style {
             width: 200
         }
     }
+
+    textField.text.font.bold: true
+
+    label.text.font.bold: true
 
     // You can define one or more StyleVariations that can be enabled from the
     // application using the attached 'StyleVariation.variations' property.
@@ -687,7 +687,7 @@ Style {
                     gradient: null
                 }
 
-                text.bold: true
+                text.font.bold: true
 
                 hovered {
                     background.border.width: 4
@@ -806,7 +806,7 @@ Style {
             itemDelegate {
                 background.border.width: 0
                 hovered.background.border.width: 2
-                hovered.text.bold: true
+                hovered.text.font.bold: true
             }
 
             scrollBar {
@@ -879,7 +879,7 @@ Style {
 
                 text {
                     color: "#1c261c"
-                    bold: true
+                    font.bold: true
                 }
 
                 hovered {

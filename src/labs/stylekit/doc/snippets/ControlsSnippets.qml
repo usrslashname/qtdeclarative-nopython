@@ -52,8 +52,8 @@ ApplicationWindow {
                     // we use semi-transparent stops to give the button some shading
                     // while letting the base color show through. This makes it easier
                     // to change the color, but keep the shading, in the hovered state below.
-                    GradientStop { position: 0.0; color: Qt.alpha("black", 0.0)}
-                    GradientStop { position: 1.0; color: Qt.alpha("black", 0.2)}
+                    GradientStop { position: 0.0; color: Color.transparent("black", 0.0)}
+                    GradientStop { position: 1.0; color: Color.transparent("black", 0.2)}
                 }
             }
             text.color: "white"
@@ -200,7 +200,7 @@ ApplicationWindow {
         //! [dayOfWeekRow]
         dayOfWeekRow {
             text {
-                bold: true
+                font.bold: true
                 alignment: Qt.AlignHCenter | Qt.AlignVCenter
             }
             background {
@@ -1094,7 +1094,7 @@ ApplicationWindow {
         //! [weekNumberColumn]
         weekNumberColumn {
             text {
-                bold: true
+                font.bold: true
                 alignment: Qt.AlignHCenter | Qt.AlignVCenter
             }
 

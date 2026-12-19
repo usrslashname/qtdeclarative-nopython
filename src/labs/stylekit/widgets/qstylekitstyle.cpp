@@ -459,7 +459,9 @@ static QQStyleKitReader::ControlType itemViewControlType(const QStyleOption *opt
 static QWidget *paintTarget(const QWidget *widget)
 {
 #if QT_CONFIG(scrollarea)
-    if (const auto *area = qobject_cast<const QAbstractScrollArea *>(widget))
+    // TextAreas need to update the frame too
+    if (const auto *area = qobject_cast<const QAbstractScrollArea *>(widget);
+        area && controlTypeForWidget(widget) != QQStyleKitReader::TextArea)
         return area->viewport();
 #endif
     return const_cast<QWidget *>(widget);
@@ -494,6 +496,40 @@ static bool hasEmbeddedLineEdit(const QWidget *widget)
         || qobject_cast<const QComboBox *>(widget)
 #endif
         ;
+}
+
+static QQStyleKitReader::ControlType fontTypeForWidget(const QWidget *widget)
+{
+    // The "widget" for menuItems, menuBarItems, and tabButtons is the
+    // respective container widget, which doesn't display text on its own
+#if QT_CONFIG(menu)
+    if (qobject_cast<const QMenu *>(widget))
+        return QQStyleKitReader::MenuItem;
+#endif
+#if QT_CONFIG(menubar)
+    if (qobject_cast<const QMenuBar *>(widget))
+        return QQStyleKitReader::MenuBarItem;
+#endif
+#if QT_CONFIG(tabbar)
+    if (qobject_cast<const QTabBar *>(widget))
+        return QQStyleKitReader::TabButton;
+#endif
+    const auto type = controlTypeForWidget(widget);
+    switch (type) {
+    // Widgets that don't have text of their own shouldn't set style fonts
+    case QQStyleKitReader::Control:
+    case QQStyleKitReader::Dial:
+    case QQStyleKitReader::Frame:
+    case QQStyleKitReader::GroupBox:
+    case QQStyleKitReader::Page:
+    case QQStyleKitReader::ToolBar:
+    case QQStyleKitReader::Popup:
+    case QQStyleKitReader::Dialog:
+    case QQStyleKitReader::ApplicationWindow:
+        return QQStyleKitReader::Unspecified;
+    default:
+        return type;
+    }
 }
 
 static QWidget *managedViewport(QWidget *widget)
@@ -815,6 +851,23 @@ static void drawControlIndicator(const QQStyleKitDelegateProperties *indicator,
     drawStyledItemRect(foreground, foregroundRect, painter);
 }
 
+static QFont mergedFont(const QFont &own, const QFont &style, const QFont &base)
+{
+    // own > style > base
+    QFont font = style.resolve(base);
+    font = own.resolve(font);
+    font.setResolveMask(own.resolveMask() | style.resolveMask() | base.resolveMask());
+    return font;
+}
+
+// the font of a container's own text, like a group box title, since a container gets no style font
+static QFont containerTextFont(const QWidget *widget, const QQStyleKitTextProperties *styleText)
+{
+    const QFont base = widget ? widget->font() : QFont();
+    const QFont own = widget ? QWidgetPrivate::get(widget)->localFont() : QFont();
+    return styleText ? mergedFont(own, styleText->font(), base) : base;
+}
+
 static void drawControlText(const QQStyleKitTextProperties *textProps, const QFont &font,
                             const QRect &rect, const QString &text, uint textFlags, QPainter *p,
                             Qt::Alignment defaultAlignment = Qt::AlignHCenter | Qt::AlignVCenter)
@@ -825,11 +878,12 @@ static void drawControlText(const QQStyleKitTextProperties *textProps, const QFo
                             defaultAlignment & Qt::AlignVertical_Mask)
         : uint(defaultAlignment);
 
-    const QFont oldFont = p->font();
-    p->setFont(font.resolve(oldFont));
+    const QFont baseFont = p->font();
+    p->setFont(font);
     p->setBrush(Qt::NoBrush);
     p->setPen(textProps ? textProps->color() : QColor());
     p->drawText(rect, flags, text, nullptr);
+    p->setFont(baseFont);
 }
 
 #if QT_CONFIG(dial)
@@ -1121,37 +1175,37 @@ void QStyleKitStylePrivate::unsetStyleTranslucency(QWidget *widget)
 // Follow the approach in qstylesheetstyle.cpp
 void QStyleKitStylePrivate::unsetStyleFont(QWidget *widget)
 {
-    auto it = customFontWidgets.find(widget);
-    if (it == customFontWidgets.end())
-        return;
-
-    auto customFont = std::move(*it);
-    customFontWidgets.erase(it);
-    widget->setFont(std::move(customFont).reverted(QWidgetPrivate::get(widget)->localFont()));
+    if (customFontWidgets.remove(widget))
+        QWidgetPrivate::get(widget)->resolveFont();
 }
 
 void QStyleKitStylePrivate::setStyleFont(QWidget *widget, const QFont &styleFont)
 {
     if (!effectiveStyle() || !widget)
         return;
+    if (!styleFont.resolveMask() && !customFontWidgets.contains(widget))
+        return;
 
-    const auto styleMask = styleFont.resolveMask();
-    auto it = customFontWidgets.find(widget);
+    QWidgetPrivate *wd = QWidgetPrivate::get(widget);
+    const QFont local = wd->localFont();
+    // the font the application set, without the style font written into data.fnt
+    const QFont appFont = local.resolve(wd->naturalWidgetFont(wd->inheritedFontResolveMask));
+    QFont font = mergedFont(local, styleFont, appFont);
+    font = QFont(font, widget);
+    if (wd->data.fnt == font)
+        return;
 
-    if (it == customFontWidgets.end()) {
-        if (styleMask == 0)
-            return;
-        it = customFontWidgets.insert(widget, { QWidgetPrivate::get(widget)->localFont(), 0 });
+    if (!customFontWidgets.contains(widget)) {
+        customFontWidgets.insert(widget);
         QObject::connect(widget, &QObject::destroyed, widget,
                          [this, widget]() { customFontWidgets.remove(widget); });
     }
 
-    it->resolveMask = styleMask;
-
-    const QFont &baseline = it->oldWidgetValue;
-    QFont merged = styleFont.resolve(baseline);
-    merged.setResolveMask(baseline.resolveMask() | styleMask);
-    widget->setFont(merged);
+    // Like QStyleSheetStyle: keep the resolve masks, so the font isn't inherited by children
+    font.setResolveMask(wd->data.fnt.resolveMask());
+    wd->data.fnt = font;
+    QEvent e(QEvent::FontChange);
+    QCoreApplication::sendEvent(widget, &e);
 }
 
 void QStyleKitStylePrivate::refreshStyleFont(QWidget *widget)
@@ -1160,7 +1214,9 @@ void QStyleKitStylePrivate::refreshStyleFont(QWidget *widget)
         return;
 
     const QWidget *targetWidget = containerWidget(widget);
-    QQStyleKitReader::ControlType controlType = controlTypeForWidget(targetWidget);
+    const QQStyleKitReader::ControlType fontType = fontTypeForWidget(targetWidget);
+    if (fontType == QQStyleKitReader::Unspecified)
+        return;
 
     auto *shared = ensureSharedReader();
     if (!shared)
@@ -1168,9 +1224,13 @@ void QStyleKitStylePrivate::refreshStyleFont(QWidget *widget)
 
     QStyleOption opt;
     opt.initFrom(targetWidget);
-    const QQSK::State currentState = resolvedStateFor(controlType, opt.state, targetWidget);
-
-    shared->setControlTypeAndState(controlType, currentState, false);
+    // Only widgets that paint their own text (incl. embedded line edits) reset their
+    // font on state changes. The others get the normal/active state font
+    if (!isSelfPaintingWidget(widget))
+        opt.state = (opt.state & ~(QStyle::State_MouseOver | QStyle::State_HasFocus))
+            | QStyle::State_Enabled;
+    const QQSK::State currentState = resolvedStateFor(fontType, opt.state, targetWidget);
+    shared->setControlTypeAndState(fontType, currentState, false);
     setStyleFont(widget, shared->text()->font());
 }
 
@@ -1540,7 +1600,6 @@ QStyleKitStylePrivate::resolve(const QWidget *w, QQStyleKitReader::ControlType t
                                QStyle::State state) const
 {
     QQStyleKitResolved out;
-    out.widget = w;
 
     auto *reader = readerForWidget(w);
     if (!reader)
@@ -1551,6 +1610,8 @@ QStyleKitStylePrivate::resolve(const QWidget *w, QQStyleKitReader::ControlType t
 
     out.reader = reader;
     out.metrics = &metricsFor(type, resolvedState);
+    if (w)
+        out.ownFont = QWidgetPrivate::get(w)->localFont();
     return out;
 }
 
@@ -1572,7 +1633,6 @@ QStyleKitStylePrivate::resolveSubElement(const QWidget *w, const QStyleOption *o
                                          bool track) const
 {
     QQStyleKitResolved out;
-    out.widget = w;
 
     auto *steadyReader = ensureSubElementReader();
     if (!steadyReader)
@@ -1631,6 +1691,22 @@ QStyleKitStylePrivate::resolveSubElement(const QWidget *w, const QStyleOption *o
 
     out.reader = reader;
     out.metrics = &metricsFor(type, newState);
+    // the item's font
+    QFont itemFont;
+#if QT_CONFIG(menu)
+    if (const auto *menuItem = qstyleoption_cast<const QStyleOptionMenuItem *>(opt))
+        itemFont = menuItem->font;
+#endif
+#if QT_CONFIG(itemviews)
+    if (const auto *viewItem = qstyleoption_cast<const QStyleOptionViewItem *>(opt))
+        itemFont = viewItem->font;
+#endif
+    if (w) {
+        // the option's font is resolved over the host's font
+        itemFont.setResolveMask(itemFont.resolveMask() & ~w->font().resolveMask());
+        itemFont = itemFont.resolve(QWidgetPrivate::get(w)->localFont());
+    }
+    out.ownFont = itemFont;
     return out;
 }
 
@@ -1654,9 +1730,9 @@ const QQStyleKitIndicatorWithSubTypes *QStyleKitStylePrivate::QQStyleKitResolved
     return reader ? reader->indicator() : nullptr;
 }
 
-QFont QStyleKitStylePrivate::QQStyleKitResolved::font() const
+QFont QStyleKitStylePrivate::QQStyleKitResolved::font(const QFont &base) const
 {
-    return reader ? reader->text()->font() : QFont();
+    return reader ? mergedFont(ownFont, reader->text()->font(), base) : base;
 }
 
 void QStyleKitStylePrivate::QQStyleKitResolved::drawBackground(const QRectF &rect,
@@ -1688,7 +1764,7 @@ void QStyleKitStylePrivate::QQStyleKitResolved::drawText(const QRect &rect, cons
                                                          uint textFlags, QPainter *p,
                                                          Qt::Alignment defaultAlignment) const
 {
-    drawControlText(this->text(), font(), rect, text, textFlags, p, defaultAlignment);
+    drawControlText(this->text(), font(p->font()), rect, text, textFlags, p, defaultAlignment);
 }
 
 /*! \internal
@@ -1720,7 +1796,7 @@ void QStyleKitStylePrivate::QQStyleKitResolved::drawLabel(const QRect &rect, con
     }
 
     const int spacing = pixmapSize.isEmpty() ? 0 : metrics->spacing;
-    QSize textSize = QFontMetrics(font().resolve(p->font())).size(textFlags, str);
+    QSize textSize = QFontMetrics(font(p->font())).size(textFlags, str);
     QSize labelSize;
     Qt::Alignment iconAlignment;
     Qt::Alignment textAlignment;
@@ -2451,7 +2527,7 @@ void QStyleKitStyle::drawControl(ControlElement element, const QStyleOption *opt
             // Capture text properties + font now, before the indicator
             // drawPrimitive below potentially mutates the reader's state
             const auto *itemTextProps = r.text();
-            const QFont itemFont = r.font();
+            const QFont itemFont = r.font(itemViewOption->font);
 
             // background
             proxy()->drawPrimitive(PE_PanelItemViewItem, &optBg, p, w);
@@ -2501,7 +2577,8 @@ void QStyleKitStyle::drawControl(ControlElement element, const QStyleOption *opt
 #ifndef QT_NO_FRAME
     case CE_ShapedFrame: {
 #  if QT_CONFIG(scrollarea)
-        if (qobject_cast<const QAbstractScrollArea *>(w))
+        if (qobject_cast<const QAbstractScrollArea *>(w)
+            && controlTypeForWidget(w) != QQStyleKitReader::TextArea)
             // ScrollView has no styling in Controls, keep consistent
             return;
 #  endif
@@ -2673,7 +2750,7 @@ void QStyleKitStyle::drawControl(ControlElement element, const QStyleOption *opt
                                                 Qt::AlignRight | Qt::AlignVCenter))
                     | int(textFlags);
                 p->save();
-                p->setFont(r.font().resolve(p->font()));
+                p->setFont(r.font(p->font()));
                 p->setBrush(Qt::NoBrush);
                 if (const auto *shortcutText = r.text())
                     p->setPen(shortcutText->color());
@@ -3079,7 +3156,8 @@ QRect QStyleKitStyle::subElementRect(SubElement r, const QStyleOption *opt,
         }
 #endif
 #if QT_CONFIG(textedit)
-        if (qobject_cast<const QTextEdit *>(widget)) {
+        if (qobject_cast<const QTextEdit *>(widget)
+            || qobject_cast<const QPlainTextEdit *>(widget)) {
             const auto resolved = d->resolveLayout(QQStyleKitReader::ControlType::TextArea,
                                                    opt->state);
             if (!resolved.isValid())
@@ -3704,7 +3782,7 @@ QRect QStyleKitStyle::subControlRect(ComplexControl cc, const QStyleOptionComple
             case SC_GroupBoxFrame:
                 return visualRect(opt->direction, opt->rect, frameRect);
             case SC_GroupBoxLabel: {
-                const int fontHeight = opt->fontMetrics.height();
+                const int fontHeight = QFontMetrics(containerTextFont(w, r.text())).height();
                 const int labelHeight = metrics.textPadding.top()
                     + fontHeight + metrics.textPadding.bottom();
                 const QRect labelContainer(opt->rect.left(), opt->rect.top(), opt->rect.width(),
@@ -4124,7 +4202,7 @@ QSize QStyleKitStyle::sizeFromContents(ContentsType ct, const QStyleOption *opt,
                 + QSize(metrics.margins.left() + metrics.margins.right(),
                         metrics.margins.top() + metrics.margins.bottom());
             const QSize contentSize = contentsSize.grownBy(metrics.padding);
-            const QSize textSize = opt->fontMetrics
+            const QSize textSize = QFontMetrics(containerTextFont(widget, resolved.text()))
                 .size(Qt::TextShowMnemonic, groupBox->text)
                 .grownBy(metrics.textPadding);
             return textSize.expandedTo(contentSize).expandedTo(bgSize);
@@ -4493,11 +4571,13 @@ void QStyleKitStyle::polish(QWidget *widget)
     d->refreshStylePalette(widget);
     d->refreshStyleMinimumSize(widget);
 
-    bool needsEventFilter = isSelfPaintingWidget(widget) || hasEmbeddedLineEdit(widget);
+    bool needsEventFilter = isSelfPaintingWidget(widget) || hasEmbeddedLineEdit(widget)
 #if QT_CONFIG(menu)
-    // Menus are transient: drop their sub-element tracking when they hide
-    needsEventFilter = needsEventFilter || qobject_cast<QMenu *>(widget);
+        // Menus are transient: drop their sub-element tracking when they hide
+        || qobject_cast<QMenu *>(widget)
 #endif
+        // Update font on FontChange events
+        || fontTypeForWidget(containerWidget(widget)) != QQStyleKitReader::Unspecified;
     if (needsEventFilter)
         widget->installEventFilter(this);
 
@@ -4520,15 +4600,16 @@ void QStyleKitStyle::polish(QPalette &palette)
 void QStyleKitStyle::unpolish(QWidget *widget)
 {
     Q_D(QStyleKitStyle);
-    d->unsetStylePalette(widget);
-    d->unsetStyleFont(widget);
     d->unsetStyleMinimumSize(widget);
-    bool hasEventFilter = isSelfPaintingWidget(widget) || hasEmbeddedLineEdit(widget);
+    bool hasEventFilter = isSelfPaintingWidget(widget) || hasEmbeddedLineEdit(widget)
 #if QT_CONFIG(menu)
-    hasEventFilter = hasEventFilter || qobject_cast<QMenu *>(widget);
+        || qobject_cast<QMenu *>(widget)
 #endif
+        || fontTypeForWidget(containerWidget(widget)) != QQStyleKitReader::Unspecified;
     if (hasEventFilter)
         widget->removeEventFilter(this);
+    d->unsetStylePalette(widget);
+    d->unsetStyleFont(widget);
     d->unsetStyleAutoFill(widget);
     d->unsetStyleTranslucency(widget);
     d->cleanupWidgetReader(widget);
@@ -4557,6 +4638,7 @@ bool QStyleKitStyle::eventFilter(QObject *obj, QEvent *event)
     case QEvent::HoverLeave:
     case QEvent::FocusIn:
     case QEvent::FocusOut:
+    // TODO: Handle pressed and checked state changes too
         if (auto *w = qobject_cast<QWidget *>(obj)) {
             QWidget *target = isSelfPaintingWidget(w) ? w : nullptr;
 #if QT_CONFIG(lineedit)
@@ -4572,6 +4654,11 @@ bool QStyleKitStyle::eventFilter(QObject *obj, QEvent *event)
                 d->refreshStyleFont(target);
             }
         }
+        break;
+    case QEvent::FontChange:
+        // The application or a parent set a font, which dropped the style font
+        if (auto *w = qobject_cast<QWidget *>(obj))
+            d->refreshStyleFont(w);
         break;
 #if QT_CONFIG(menu)
     case QEvent::Hide:

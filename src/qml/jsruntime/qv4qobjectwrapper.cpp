@@ -1145,8 +1145,11 @@ ReturnedValue QObjectWrapper::virtualResolveLookupGetter(const Object *object, E
         QV4::ScopedValue result(scope, getProperty(
                 engine, This->d(), qobj, property, lookup->forCall ? NoFlag : AttachMethods));
         if (QObjectMethod *method = result->as<QObjectMethod>()) {
+            lookup->releasePropertyCache();
             lookup->qobjectMethodLookup.ic.set(engine, object->internalClass());
             lookup->qobjectMethodLookup.method.set(engine, method->d());
+            lookup->qobjectMethodLookup.propertyCache = nullptr;
+            lookup->qobjectMethodLookup.propertyData = nullptr;
             lookup->call = Lookup::Call::GetterQObjectMethodFallback;
         } else {
             lookup->qobjectFallbackLookup.metaObject = quintptr(qobj->metaObject()) + 1;
@@ -1264,6 +1267,12 @@ struct QObjectSlotDispatcher : public QtPrivate::QSlotObjectBase
             if (!v4)
                 break;
 
+            QQmlEnginePrivate *ep = nullptr;
+            if (QQmlEngine *qmlEngine = v4->qmlEngine())
+                ep = QQmlEnginePrivate::get(qmlEngine);
+            if (ep)
+                ep->referenceScarceResources();
+
             QQmlMetaObject::ArgTypeStorage<9> storage;
             QQmlMetaObject::methodParameterTypes(This->signal, &storage, nullptr);
 
@@ -1292,14 +1301,17 @@ struct QObjectSlotDispatcher : public QtPrivate::QSlotObjectBase
                     ScopedString name(scope, f->name());
                     error.setDescription(QStringLiteral("Unknown exception occurred during evaluation of connected function: %1").arg(name->toQString()));
                 }
-                if (QQmlEngine *qmlEngine = v4->qmlEngine()) {
-                    QQmlEnginePrivate::get(qmlEngine)->warning(error);
+                if (ep) {
+                    ep->warning(error);
                 } else {
                     QMessageLogger(error.url().toString().toLatin1().constData(),
                                    error.line(), nullptr).warning().noquote()
                             << error.toString();
                 }
             }
+
+            if (ep)
+                ep->dereferenceScarceResources();
         }
         break;
         case Compare: {

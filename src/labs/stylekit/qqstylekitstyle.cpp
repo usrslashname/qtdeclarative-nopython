@@ -198,23 +198,10 @@ QQStyleKitStyle::QQStyleKitStyle(QObject *parent)
 
 QQStyleKitStyle::~QQStyleKitStyle()
 {
-    s_allStyles.removeOne(this);
+    s_allStyles.remove(this);
+
     if (m_theme)
         m_theme->deleteLater();
-}
-
-void QQStyleKitStyle::forEachStyle(const std::function<void (QQStyleKitStyle *style)> &f)
-{
-    const QList<QQStyleKitStyle *> allStyleTmp = s_allStyles;
-    for (QQStyleKitStyle *style : allStyleTmp) {
-        if (!s_allStyles.contains(style)) {
-            /* The style was destroyed by the app during the loop. Note that a
-             * new style added to s_allStyles could theoretically replace the same
-             * address, but that would still be a valid Style, so it's fine. */
-            continue;
-        }
-        f(style);
-    }
 }
 
 QQuickPalette *QQStyleKitStyle::palette() const
@@ -251,11 +238,11 @@ void QQStyleKitStyle::setFallbackStyle(QQStyleKitStyle *fallbackStyle)
     QT_WARNING_DISABLE_DEPRECATED
     if (palettes())
         palettes()->setFallbackPalette(m_fallbackStyle ? m_fallbackStyle->palettes() : nullptr);
-    QT_WARNING_POP
-#endif
 
     if (fonts())
         fonts()->setFallbackFont(m_fallbackStyle ? m_fallbackStyle->fonts() : nullptr);
+    QT_WARNING_POP
+#endif
 
     reapplyStylesDependingOnThis();
     emit fallbackStyleChanged();
@@ -434,12 +421,11 @@ void QQStyleKitStyle::recreateTheme()
         m_theme->setParent(this);
     }
 
-    if (m_theme->fonts())
-        m_theme->fonts()->setFallbackFont(fonts());
-
 #if QT_DEPRECATED_SINCE(6, 13)
     QT_WARNING_PUSH
     QT_WARNING_DISABLE_DEPRECATED
+    if (m_theme->fonts())
+        m_theme->fonts()->setFallbackFont(fonts());
     if (m_theme->palettes())
         m_theme->palettes()->setFallbackPalette(palettes());
     QT_WARNING_POP
