@@ -316,6 +316,12 @@ void QQmlMetaType::qmlRemoveModuleRegistration(const QString &uri)
         qFatal("Cannot remove multiple registrations for %s", qPrintable(uri));
 }
 
+bool QQmlMetaType::hasModuleRegistration(const QString &uri)
+{
+    QQmlMetaTypeDataPtr data;
+    return data->moduleTypeRegistrationFunctions.contains(uri);
+}
+
 bool QQmlMetaType::qmlRegisterModuleTypes(const QString &uri)
 {
     QQmlMetaTypeDataPtr data;
@@ -477,8 +483,15 @@ static void addTypeToData(QQmlTypePrivate *type, QQmlMetaTypeData *data)
     if (!type->elementName.isEmpty())
         data->nameToType.insert(type->elementName, type);
 
-    if (type->baseMetaObject)
+    if (type->isValueType()) {
+        if (const QMetaObject *valueMetaObject = type->metaObjectForValueType()) {
+            data->metaObjectToType.insert(valueMetaObject, type);
+            if (type->baseMetaObject != valueMetaObject)
+                data->metaObjectToType.insert(type->baseMetaObject, type);
+        }
+    } else if (type->baseMetaObject) {
         data->metaObjectToType.insert(type->baseMetaObject, type);
+    }
 
     if (type->regType == QQmlType::SequentialContainerType) {
         if (type->listId.isValid())

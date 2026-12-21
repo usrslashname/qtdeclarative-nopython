@@ -159,6 +159,24 @@ struct Q_QML_EXPORT Lookup {
             const QQmlPropertyData *propertyData;
         } qobjectMethodLookup;
         struct {
+            quintptr scopeObjectPropertyCache; // a (const QQmlPropertyCache * | 1)
+            quintptr unused;
+            const QQmlPropertyCache *propertyCache;
+            const QQmlPropertyData *propertyData;
+        } qmlContextObjectPropertyLookup;
+        struct {
+            quintptr scopeObjectPropertyCache; // a (const QQmlPropertyCache * | 1)
+            HeapObjectWrapper<Heap::QObjectMethod, 15> method;
+            const QQmlPropertyCache *propertyCache;
+            const QQmlPropertyData *propertyData;
+        } qmlContextObjectMethodLookup;
+        struct {
+            quintptr unused1;
+            quintptr unused2;
+            const QQmlPropertyCache *scopeObjectPropertyCache;
+            const QQmlPropertyCache *contextObjectPropertyCache;
+        } qmlParentContextLookup;
+        struct {
             // NB: None of this is actually cache-able. The metaobject may change at any time.
             //     We invalidate this data every time the lookup is invoked and thereby force a
             //     re-initialization next time.
@@ -199,11 +217,10 @@ struct Q_QML_EXPORT Lookup {
             int componentObjectIndex;
         } qmlContextIdObjectLookup;
         struct {
-            // Same as protoLookup, as used for global lookups
-            quintptr reserved1;
-            quintptr reserved2;
-            quintptr reserved3;
-            Call getterTrampoline;
+            quintptr protoId;
+            quintptr scopeObjectPropertyCache; // a (const QQmlPropertyCache * | 1 | 2 * isAccessor)
+            const Value *data;
+            const QQmlPropertyCache *contextObjectPropertyCache;
         } qmlContextGlobalLookup;
         struct {
             HeapObjectWrapper<Heap::Base, 11> qmlTypeWrapper;
@@ -222,7 +239,10 @@ struct Q_QML_EXPORT Lookup {
     };
 
     Call call;
-    quint16 padding;
+
+    // The QML context lookups that skip the immediate context remember which component's
+    // context they were populated in.
+    qint16 qmlContextComponentObjectIndex;
 
     uint nameIndex: 28; // Same number of bits we store in the compilation unit for name indices
     uint forCall: 1;    // Whether we are looking up a value in order to call it right away
@@ -428,23 +448,68 @@ struct Q_QML_EXPORT Lookup {
         Q_UNREACHABLE_RETURN(Encode::undefined());
     }
 
+    static quintptr tagPropertyCache(const QQmlPropertyCache *propertyCache)
+    {
+        return quintptr(propertyCache) | 1;
+    }
+
+    static const QQmlPropertyCache *untagPropertyCache(quintptr propertyCache)
+    {
+        return reinterpret_cast<const QQmlPropertyCache *>(propertyCache & ~quintptr(3));
+    }
+
+    Call globalGetterTrampoline() const
+    {
+        return (qmlContextGlobalLookup.scopeObjectPropertyCache & 2)
+                ? Call::GlobalGetterProtoAccessor
+                : Call::GlobalGetterProto;
+    }
+
+    void setGlobalGetterTrampoline(Call trampoline)
+    {
+        Q_ASSERT(trampoline == Call::GlobalGetterProto
+                 || trampoline == Call::GlobalGetterProtoAccessor);
+        auto &tagged = qmlContextGlobalLookup.scopeObjectPropertyCache;
+        tagged = (tagged & ~quintptr(2)) | (trampoline == Call::GlobalGetterProtoAccessor ? 2 : 0);
+    }
+
+    static void releasePropertyCache(const QQmlPropertyCache *propertyCache)
+    {
+        if (propertyCache)
+            propertyCache->release();
+    }
+
     void releasePropertyCache()
     {
         switch (call) {
         case Call::ContextGetterContextObjectProperty:
+            releasePropertyCache(
+                    untagPropertyCache(qmlContextObjectPropertyLookup.scopeObjectPropertyCache));
+            releasePropertyCache(qmlContextObjectPropertyLookup.propertyCache);
+            break;
+        case Call::ContextGetterContextObjectMethod:
+            releasePropertyCache(
+                    untagPropertyCache(qmlContextObjectMethodLookup.scopeObjectPropertyCache));
+            releasePropertyCache(qmlContextObjectMethodLookup.propertyCache);
+            break;
+        case Call::ContextGetterInParentContextHierarchy:
+            releasePropertyCache(qmlParentContextLookup.scopeObjectPropertyCache);
+            releasePropertyCache(qmlParentContextLookup.contextObjectPropertyCache);
+            break;
+        case Call::ContextGetterInGlobalObject:
+            releasePropertyCache(untagPropertyCache(qmlContextGlobalLookup.scopeObjectPropertyCache));
+            releasePropertyCache(qmlContextGlobalLookup.contextObjectPropertyCache);
+            break;
         case Call::ContextGetterScopeObjectProperty:
         case Call::GetterQObjectProperty:
         case Call::GetterSingletonProperty:
         case Call::SetterQObjectProperty:
-            if (const QQmlPropertyCache *pc = qobjectLookup.propertyCache)
-                pc->release();
+            releasePropertyCache(qobjectLookup.propertyCache);
             break;
-        case Call::ContextGetterContextObjectMethod:
         case Call::ContextGetterScopeObjectMethod:
         case Call::GetterQObjectMethod:
         case Call::GetterSingletonMethod:
-            if (const QQmlPropertyCache *pc = qobjectMethodLookup.propertyCache)
-                pc->release();
+            releasePropertyCache(qobjectMethodLookup.propertyCache);
             break;
         default:
             break;
@@ -454,14 +519,21 @@ struct Q_QML_EXPORT Lookup {
 
 Q_STATIC_ASSERT(std::is_standard_layout<Lookup>::value);
 
+template<typename LookupData>
+inline void setupQObjectLookupData(
+        LookupData &data, const QQmlData *ddata, const QQmlPropertyData *propertyData)
+{
+    Q_ASSERT(!ddata->propertyCache.isNull());
+    data.propertyCache = ddata->propertyCache.data();
+    data.propertyCache->addref();
+    data.propertyData = propertyData;
+}
+
 inline void setupQObjectLookup(
         Lookup *lookup, const QQmlData *ddata, const QQmlPropertyData *propertyData)
 {
     lookup->releasePropertyCache();
-    Q_ASSERT(!ddata->propertyCache.isNull());
-    lookup->qobjectLookup.propertyCache = ddata->propertyCache.data();
-    lookup->qobjectLookup.propertyCache->addref();
-    lookup->qobjectLookup.propertyData = propertyData;
+    setupQObjectLookupData(lookup->qobjectLookup, ddata, propertyData);
 }
 
 inline void setupQObjectLookup(
@@ -481,6 +553,20 @@ inline void setupQObjectLookup(
     lookup->qobjectLookup.qmlTypeIc.set(self->engine(), qmlType->internalClass());
 }
 
+// QObjectMethod template parameter is an ugly trick to avoid pulling in its header here
+template<typename LookupData, typename QObjectMethod = Heap::QObjectMethod>
+inline void setupQObjectMethodLookupData(
+        LookupData &data, ExecutionEngine *engine,
+        const QQmlPropertyCache::ConstPtr &propertyCache, const QQmlPropertyData *propertyData,
+        QObjectMethod *method)
+{
+    Q_ASSERT(!propertyCache.isNull());
+    data.method.set(engine, method);
+    data.propertyCache = propertyCache.data();
+    data.propertyCache->addref();
+    data.propertyData = propertyData;
+}
+
 // template parameter is an ugly trick to avoid pulling in the QObjectMethod header here
 template<typename QObjectMethod = Heap::QObjectMethod>
 inline void setupQObjectMethodLookup(
@@ -488,13 +574,10 @@ inline void setupQObjectMethodLookup(
         const QQmlPropertyData *propertyData, const Object *self, QObjectMethod *method)
 {
     lookup->releasePropertyCache();
-    Q_ASSERT(!propertyCache.isNull());
     auto engine = self->engine();
-    lookup->qobjectMethodLookup.method.set(engine, method);
+    setupQObjectMethodLookupData(
+            lookup->qobjectMethodLookup, engine, propertyCache, propertyData, method);
     lookup->qobjectMethodLookup.ic.set(engine, self->internalClass());
-    lookup->qobjectMethodLookup.propertyCache = propertyCache.data();
-    lookup->qobjectMethodLookup.propertyCache->addref();
-    lookup->qobjectMethodLookup.propertyData = propertyData;
 }
 
 inline bool qualifiesForMethodLookup(const QQmlPropertyData *propertyData)

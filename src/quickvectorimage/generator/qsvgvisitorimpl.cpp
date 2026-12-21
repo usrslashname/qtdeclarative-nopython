@@ -852,7 +852,12 @@ void QSvgVisitorImpl::visitTextNode(const QSvgText *node)
 
         if ((font.resolveMask() & QFont::FamilyResolved)
             || (font.resolveMask() & QFont::FamiliesResolved)) {
-            styleTagContent += QStringLiteral("font-family: %1;").arg(font.family());
+            // The family is an arbitrary string in the source, so we make sure that it cannot end
+            // the declaration and add other properties to the style. The CSS parser also accepts
+            // a semicolon written as an escape sequence, so backslashes are removed as well.
+            QString fontFamily = font.family();
+            fontFamily.remove(u';').remove(u'\\');
+            styleTagContent += QStringLiteral("font-family: %1;").arg(fontFamily);
         }
 
         if (font.resolveMask() & QFont::WeightResolved
@@ -1393,10 +1398,12 @@ void QSvgVisitorImpl::fillFilterPrimitiveInfo(const QSvgFilterContainer *node,
     FilterNodeInfo::FilterStep step;
     step.filterPrimitiveRect = filterPrimitive->rect();
 
+    // The names of results and inputs are arbitrary strings in the source. They become part of
+    // IDs in the output, so they have to be scrubbed first.
     step.outputName = info.id + QStringLiteral("_")
         + (filterPrimitive->result().isEmpty()
         ? QStringLiteral("output_") + QString::number(info.steps.size())
-        : filterPrimitive->result());
+        : scrub(filterPrimitive->result()));
 
     auto findInput = [&info, &filterPrimitive](const QString &input, QString *outName) {
         const QString alphaSource = info.id + QStringLiteral("_source_alpha");
@@ -1410,7 +1417,7 @@ void QSvgVisitorImpl::fillFilterPrimitiveInfo(const QSvgFilterContainer *node,
         }
 
         if (!input.isEmpty()) {
-            *outName = info.id + QStringLiteral("_") + input;
+            *outName = info.id + QStringLiteral("_") + scrub(input);
         } else {
             bool insideMergeNode = filterPrimitive->type() == QSvgNode::FeMergenode;
             for (int i = info.steps.size() - 1; i >= 0; --i) {

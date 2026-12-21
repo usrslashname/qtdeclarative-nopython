@@ -298,6 +298,7 @@ int qmlRegisterUncreatableMetaObject(const QMetaObject &staticMetaObject,
         QQmlPrivate::ValueTypeCreationMethod::None
     };
 
+    QQmlPrivate::qmlCheckImperativeRegistration(uri);
     return QQmlPrivate::qmlregister(QQmlPrivate::TypeRegistration, &type);
 }
 
@@ -929,6 +930,16 @@ static void doRegisterSingletonAndRevisions(
 
         if (revisionRegistration.typeName)
             aliasRegistrar.registerAliases(id);
+    }
+}
+
+void QQmlPrivate::qmlCheckImperativeRegistration(const char *uri)
+{
+    if (QQmlMetaType::hasModuleRegistration(QString::fromUtf8(uri))) {
+        qWarning().noquote() << "Imperative registration into module" << uri
+                             << "which also has declaratively registered types. Mixing both is"
+                                " not supported: the declaratively registered types will be"
+                                " missing.";
     }
 }
 
@@ -2183,8 +2194,15 @@ static bool callQObjectMethod(
     Q_ASSERT(!lookup->asVariant);
 
     Q_ALLOCA_INIT();
-    Q_ALLOCA_VAR(QMetaType, types, (argc + 1) * sizeof(QMetaType));
     if (const QQmlPropertyData *propertyData = lookup->qobjectMethodLookup.propertyData) {
+        // The arguments have the types of the resolved method, so we can call it directly
+        if (thisObject && !propertyData->isV4Function()) {
+            Q_ASSERT(argc == propertyData->metaMethod().parameterCount());
+            QV4::QObjectMethod::callResolvedMethod(engine, thisObject, propertyData, args);
+            return !engine->hasException;
+        }
+
+        Q_ALLOCA_VAR(QMetaType, types, (argc + 1) * sizeof(QMetaType));
         const QMetaMethod method = propertyData->metaMethod();
         Q_ASSERT(argc == method.parameterCount());
         types[0] = method.returnMetaType();
@@ -3563,6 +3581,12 @@ bool validateLookupSignature(QQmlEngine *engine, QV4::CompiledData::CompilationU
       // ...
   }
   \endqml
+
+  \warning Do not mix this function with declarative registration (\l QML_ELEMENT and
+  friends) for the same module URI. Registering a type imperatively before the module's
+  declaratively registered types are made available prevents the latter from being registered at
+  all. Their names then fail to resolve in QML, and a warning is printed. Register all types of a
+  module in one way only.
 
   Note that it's perfectly reasonable for a library to register types to older versions
   than the actual version of the library. Indeed, it is normal for the new library to allow

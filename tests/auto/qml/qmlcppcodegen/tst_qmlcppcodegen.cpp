@@ -370,6 +370,7 @@ private slots:
     void unqualifiedName_data();
     void unqualifiedName();
     void unqualifiedPropertyChangesTarget();
+    void unqualifiedPropertyChangesTargetShadowsGlobal();
     void unqualifiedScriptStringChangingScope_data();
     void unqualifiedScriptStringChangingScope();
     void unqualifiedScriptStringContextHierarchy_data();
@@ -6617,7 +6618,7 @@ void tst_QmlCppCodegen::typeReferenceAsVar_data()
     QTest::addColumn<QString>("expected");
 
     QTest::addRow("lower-case type") << "returnRect"_ba << u"QML/rect"_s;
-    QTest::addRow("upper-case QML type") << "returnQtObject"_ba << u"QML/QtObject"_s;
+    QTest::addRow("upper-case QML type") << "returnConnections"_ba << u"QtQml/Connections"_s;
     QTest::addRow("upper-case C++ type") << "returnPerson"_ba << u"TestTypes/Person"_s;
 }
 
@@ -6638,13 +6639,6 @@ void tst_QmlCppCodegen::typeReferenceAsVar()
     const QJSValue actual = method.call();
     QVERIFY(!actual.isError());
 
-#ifndef QT_TEST_FORCE_INTERPRETER
-    // QQmlJSCodeGenerator::convertStored() converts any register to a var using
-    // QVariant::fromValue(). For a type reference, which the compiled code holds as a
-    // const QMetaObject *, that makes a QVariant holding the QMetaObject, not the type wrapper.
-    QEXPECT_FAIL("", "Compiled code returns a type reference as a QVariant of its QMetaObject",
-                 Abort);
-#endif
     QCOMPARE(actual.toString(), expected);
 }
 
@@ -6656,7 +6650,7 @@ void tst_QmlCppCodegen::typeReferenceSemantics_data()
     QTest::addRow("stored in var property") << "storeAndRead"_ba << u"QML/rect"_s;
     QTest::addRow("overwrite stored type") << "storeTwice"_ba << u"TestTypes/Person"_s;
     QTest::addRow("overwrite stored QML type")
-            << "storeQtObjectThenPerson"_ba << u"TestTypes/Person"_s;
+            << "storeConnectionsThenPerson"_ba << u"TestTypes/Person"_s;
     QTest::addRow("same type is equal") << "equalSame"_ba << u"true"_s;
     QTest::addRow("same type via var is equal") << "equalViaVar"_ba << u"true"_s;
     QTest::addRow("different QML types are unequal") << "equalDifferentQml"_ba << u"false"_s;
@@ -6679,17 +6673,6 @@ void tst_QmlCppCodegen::typeReferenceSemantics()
 
     QString actual;
     QVERIFY(QMetaObject::invokeMethod(root.get(), function, Q_RETURN_ARG(QString, actual)));
-    const QByteArray tag = QTest::currentDataTag();
-#ifndef QT_TEST_FORCE_INTERPRETER
-    // Reading a var property into a QVariant goes through
-    // QQmlVMEMetaObject::readPropertyAsVariant() and ExecutionEngine::toVariant(). For a type
-    // wrapper that is QQmlTypeWrapper::toVariant(), which yields a null QObject* for a
-    // non-singleton type instead of keeping the wrapper.
-    if (tag == "stored in var property" || tag == "overwrite stored type"
-            || tag == "overwrite stored QML type") {
-        QEXPECT_FAIL("", "Type reference read from a var property is null", Continue);
-    }
-#endif
 
     QCOMPARE(actual, expected);
 }
@@ -6730,36 +6713,27 @@ void tst_QmlCppCodegen::typeReferenceMixed_data()
         x.call(x.compiled, "writeRect");
         return x.call(x.interpreted, "readOther", { x.wrap(x.compiled) });
     }) << u"QML/rect"_s;
-    QTest::addRow("compiled to interpreted: type is a type wrapper")
-            << Scenario([](const TypeReferenceObjects &x) {
-                   x.call(x.compiled, "writeRect");
-                   return x.call(x.interpreted, "isTypeWrapper",
-                                 { x.callForValue(x.compiled, "readOwnVar") });
-               })
-            << u"true"_s;
     QTest::addRow("compiled to interpreted: type is strictly equal")
             << Scenario([](const TypeReferenceObjects &x) {
                    x.call(x.compiled, "writeRect");
                    return x.call(x.interpreted, "otherIsRect", { x.wrap(x.compiled) });
                })
             << u"true"_s;
-    QTest::addRow("compiled to interpreted: type with attached properties is a type wrapper")
-            << Scenario([](const TypeReferenceObjects &x) {
-                   x.call(x.compiled, "writeParty");
-                   return x.call(x.interpreted, "isTypeWrapper",
-                                 { x.callForValue(x.compiled, "readOwnVar") });
-               })
-            << u"true"_s;
     QTest::addRow("compiled to variant: type") << Scenario([](const TypeReferenceObjects &x) {
         x.call(x.compiled, "writeRect");
         return QString::fromLatin1(x.compiled->property("stored").metaType().name());
-    }) << u"QJSValue"_s;
+    }) << u"const QMetaObject*"_s;
     QTest::addRow("compiled to variant: type with attached properties")
             << Scenario([](const TypeReferenceObjects &x) {
                    x.call(x.compiled, "writeParty");
                    return QString::fromLatin1(x.compiled->property("stored").metaType().name());
                })
-            << u"QJSValue"_s;
+            << u"QObject*"_s;
+
+    QTest::addRow("compiled to variant: namespace") << Scenario([](const TypeReferenceObjects &x) {
+        x.call(x.compiled, "writeNamespace");
+        return QString::fromLatin1(x.compiled->property("stored").metaType().name());
+    }) << u"const QMetaObject*"_s;
 
     QTest::addRow("interpreted to compiled: type") << Scenario([](const TypeReferenceObjects &x) {
         x.call(x.interpreted, "writeRectInto", { x.wrap(x.compiled) });
@@ -6772,23 +6746,64 @@ void tst_QmlCppCodegen::typeReferenceMixed_data()
                                  { x.callForValue(x.compiled, "readOwnVar") });
                })
             << u"true"_s;
-    QTest::addRow("interpreted to compiled: type with attached properties is a type wrapper")
-            << Scenario([](const TypeReferenceObjects &x) {
-                   x.call(x.interpreted, "writePartyInto", { x.wrap(x.compiled) });
-                   return x.call(x.interpreted, "isTypeWrapper",
-                                 { x.callForValue(x.compiled, "readOwnVar") });
-               })
-            << u"true"_s;
     QTest::addRow("interpreted to variant: type") << Scenario([](const TypeReferenceObjects &x) {
         x.call(x.interpreted, "writeRectInto", { x.wrap(x.compiled) });
         return QString::fromLatin1(x.compiled->property("stored").metaType().name());
-    }) << u"QJSValue"_s;
+    }) << u"const QMetaObject*"_s;
     QTest::addRow("interpreted to variant: type with attached properties")
             << Scenario([](const TypeReferenceObjects &x) {
                    x.call(x.interpreted, "writePartyInto", { x.wrap(x.compiled) });
                    return QString::fromLatin1(x.compiled->property("stored").metaType().name());
                })
-            << u"QJSValue"_s;
+            << u"QObject*"_s;
+    QTest::addRow("interpreted to variant: namespace")
+            << Scenario([](const TypeReferenceObjects &x) {
+                   x.call(x.interpreted, "writeNamespaceInto", { x.wrap(x.compiled) });
+                   return QString::fromLatin1(x.compiled->property("stored").metaType().name());
+               })
+            << u"const QMetaObject*"_s;
+
+    // Type references of other kinds than plain registered types.
+    struct Kind
+    {
+        const char *name;
+        const char *compiledWriter;
+        const char *interpretedWriter;
+        QString expected;
+    };
+    const Kind kinds[] = {
+        { "composite type", "writeComposite", "writeCompositeInto", u"Action"_s },
+        { "inline component", "writeInlineComponent", "writeInlineComponentInto", u"IC"_s },
+        { "namespaced type", "writeNamespaced", "writeNamespacedInto", u"QtQml/Connections"_s },
+    };
+    for (const Kind &kind : kinds) {
+        QTest::addRow("compiled to interpreted: %s", kind.name)
+                << Scenario([kind](const TypeReferenceObjects &x) {
+                       x.call(x.compiled, kind.compiledWriter);
+                       return x.call(x.interpreted, "readOther", { x.wrap(x.compiled) });
+                   })
+                << kind.expected;
+        QTest::addRow("compiled to interpreted: %s is a type wrapper", kind.name)
+                << Scenario([kind](const TypeReferenceObjects &x) {
+                       x.call(x.compiled, kind.compiledWriter);
+                       return x.call(x.interpreted, "isTypeWrapper",
+                                     { x.callForValue(x.compiled, "readOwnVar") });
+                   })
+                << u"true"_s;
+        QTest::addRow("interpreted to compiled: %s", kind.name)
+                << Scenario([kind](const TypeReferenceObjects &x) {
+                       x.call(x.interpreted, kind.interpretedWriter, { x.wrap(x.compiled) });
+                       return x.call(x.compiled, "readOwn");
+                   })
+                << kind.expected;
+        QTest::addRow("interpreted to compiled: %s is a type wrapper", kind.name)
+                << Scenario([kind](const TypeReferenceObjects &x) {
+                       x.call(x.interpreted, kind.interpretedWriter, { x.wrap(x.compiled) });
+                       return x.call(x.interpreted, "isTypeWrapper",
+                                     { x.callForValue(x.compiled, "readOwnVar") });
+                   })
+                << u"true"_s;
+    }
 
     QTest::addRow("interpreted to interpreted: type is strictly equal")
             << Scenario([](const TypeReferenceObjects &x) {
@@ -6819,41 +6834,6 @@ void tst_QmlCppCodegen::typeReferenceMixed()
     QVERIFY(otherObject);
     for (QObject *object : { compiledObject.get(), interpretedObject.get(), otherObject.get() })
         QQmlEngine::setObjectOwnership(object, QQmlEngine::CppOwnership);
-
-    const char *toVariant =
-            "QQmlTypeWrapper::toVariant() returns the attached object of a type that has attached "
-            "properties, so the type wrapper is lost in any conversion to QVariant";
-    QEXPECT_FAIL("interpreted to variant: type with attached properties", toVariant, Abort);
-    const char *nullToVariant =
-            "QQmlTypeWrapper::toVariant() returns the null attached object of a type without "
-            "attached properties";
-    QEXPECT_FAIL("interpreted to variant: type", nullToVariant, Abort);
-#ifdef QT_TEST_FORCE_INTERPRETER
-    QEXPECT_FAIL("compiled to variant: type", nullToVariant, Abort);
-    QEXPECT_FAIL("compiled to variant: type with attached properties", toVariant, Abort);
-#else
-    const char *rawMetaObject =
-            "The generated code stores a QMetaObject pointer for a type reference, not a type "
-            "wrapper";
-    QEXPECT_FAIL("compiled to interpreted: type", rawMetaObject, Abort);
-    QEXPECT_FAIL("compiled to interpreted: type is a type wrapper", rawMetaObject, Abort);
-    QEXPECT_FAIL("compiled to interpreted: type is strictly equal", rawMetaObject, Abort);
-    QEXPECT_FAIL("compiled to variant: type", rawMetaObject, Abort);
-    QEXPECT_FAIL("interpreted to compiled: type", nullToVariant, Abort);
-    QEXPECT_FAIL("interpreted to compiled: type is strictly equal", nullToVariant, Abort);
-    QEXPECT_FAIL("compiled to variant: type with attached properties",
-                 "The generated code stores the attached object, from "
-                 "AOTCompiledContext::loadAttachedLookup(), not the type wrapper",
-                 Abort);
-    QEXPECT_FAIL("compiled to interpreted: type with attached properties is a type wrapper",
-                 "The generated code stores the attached object, from "
-                 "AOTCompiledContext::loadAttachedLookup(), not the type wrapper",
-                 Abort);
-    QEXPECT_FAIL("interpreted to compiled: type with attached properties is a type wrapper",
-                 "Compiled code reads the var property through QVariant, which converts the "
-                 "stored type wrapper into the attached object in QQmlTypeWrapper::toVariant()",
-                 Abort);
-#endif
 
     QCOMPARE(
             scenario({ &engine, compiledObject.get(), interpretedObject.get(), otherObject.get() }),
@@ -7856,15 +7836,33 @@ void tst_QmlCppCodegen::unqualifiedPropertyChangesTarget()
     QVERIFY(withFoo);
     root->setProperty("target", QVariant::fromValue(withFoo));
     root->setProperty("state", u"changed"_s);
-
-    // The bindings found the name on the root object, the context object, when they ran for the
-    // first target. The lookup is cached and leaves out the scope object.
-    QEXPECT_FAIL("",
-                 "The cached lookup of a context object property doesn't check the scope object. "
-                 "See QQmlContextWrapper::lookupContextObjectProperty()",
-                 Abort);
     QCOMPARE(withFoo->property("result").toInt(), 2);
     QCOMPARE(withFoo->property("callResult").toInt(), 2);
+}
+
+void tst_QmlCppCodegen::unqualifiedPropertyChangesTargetShadowsGlobal()
+{
+    QQmlEngine engine;
+    QQmlComponent c(
+            &engine,
+            QUrl(u"qrc:/qt/qml/TestTypes/unqualifiedPropertyChangesTargetShadowsGlobal.qml"_s));
+    QVERIFY2(c.isReady(), qPrintable(c.errorString()));
+    std::unique_ptr<QObject> root(c.create());
+    QVERIFY(root);
+
+    // The first target doesn't have the name. The binding finds it in the global object.
+    QObject *withoutEscape = root->property("withoutEscape").value<QObject *>();
+    QVERIFY(withoutEscape);
+    root->setProperty("state", u"changed"_s);
+    QCOMPARE(withoutEscape->property("result").toString(), u"false"_s);
+
+    // The same binding runs again with a target that has the name. It shadows the global object.
+    root->setProperty("state", QString());
+    QObject *withEscape = root->property("withEscape").value<QObject *>();
+    QVERIFY(withEscape);
+    root->setProperty("target", QVariant::fromValue(withEscape));
+    root->setProperty("state", u"changed"_s);
+    QCOMPARE(withEscape->property("result").toString(), u"true"_s);
 }
 
 void tst_QmlCppCodegen::unqualifiedScriptStringChangingScope_data()
@@ -7926,7 +7924,6 @@ void tst_QmlCppCodegen::unqualifiedScriptStringChangingScope()
     // different scope object or context object.
     const QByteArray scopes[] = { firstScope, secondScope };
     const QByteArray contextObjects[] = { firstContextObject, secondContextObject };
-    const QByteArray tag = QTest::currentDataTag();
     for (qsizetype run = 0; run < 2; ++run) {
         evaluationContext.setContextObject(objectNamed(contextObjects[run]));
         QObject *scope = objectNamed(scopes[run]);
@@ -7942,21 +7939,6 @@ void tst_QmlCppCodegen::unqualifiedScriptStringChangingScope()
         const QVariant result = expression.evaluate();
         QVERIFY2(!expression.hasError(), qPrintable(expression.error().toString()));
 
-        if (run == 1) {
-            if (tag.endsWith("scope object gains the name")) {
-                QEXPECT_FAIL("",
-                             "The cached lookup of a context object property doesn't check the "
-                             "scope object. See QQmlContextWrapper::lookupContextObjectProperty()",
-                             Abort);
-            } else if (tag.endsWith("context object gains the name")
-                       || tag.endsWith("scope object gains the name in front of the outer context")) {
-                QEXPECT_FAIL("",
-                             "The cached lookup in the parent context hierarchy doesn't check the "
-                             "immediate scope object and context object. "
-                             "See QQmlContextWrapper::lookupInParentContextHierarchy()",
-                             Abort);
-            }
-        }
         QCOMPARE(result, (*holder)->property("foo"));
     }
 }
@@ -8049,7 +8031,6 @@ void tst_QmlCppCodegen::unqualifiedScriptStringContextHierarchy()
     // and context. Where the name is found must not depend on what an earlier run found in a
     // different context hierarchy. All objects with the name are of the same type, and so are
     // all objects without it.
-    const QByteArray tag = QTest::currentDataTag();
     const QByteArrayList allHolders[] = { firstHolders, secondHolders };
     for (qsizetype run = 0; run < 2; ++run) {
         const QByteArrayList &holders = allHolders[run];
@@ -8095,23 +8076,6 @@ void tst_QmlCppCodegen::unqualifiedScriptStringContextHierarchy()
         const QVariant result = expression.evaluate();
         QVERIFY2(!expression.hasError(), qPrintable(expression.error().toString()));
 
-        if (run == 1) {
-            if (tag.endsWith("innermost context property shadows the scope object")
-                    || tag.endsWith("innermost context property shadows the context object")) {
-                QEXPECT_FAIL("",
-                             "The cached lookup of a scope object or context object property "
-                             "doesn't check the properties of the immediate context. See "
-                             "QQmlContextWrapper::lookupScopeObjectProperty() and "
-                             "lookupContextObjectProperty()",
-                             Abort);
-            } else if (tag.endsWith("innermost context property shadows a parent context")) {
-                QEXPECT_FAIL("",
-                             "The cached lookup in the parent context hierarchy doesn't check "
-                             "the properties of the immediate context. See "
-                             "QQmlContextWrapper::lookupInParentContextHierarchy()",
-                             Abort);
-            }
-        }
         QCOMPARE(nameHolderOf(result), *holder);
     }
 }
@@ -8208,20 +8172,15 @@ void tst_QmlCppCodegen::unqualifiedScriptStringGlobalName()
 
         const bool shadowedByObjectOrContextProperty = shadows.contains("scope")
                 || shadows.contains("contextObject") || shadows.contains("contextProperty");
-        if (run == 0 && (isTranslation || isNaN) && shadowedByObjectOrContextProperty) {
+        // The contexts are created by the user. Lookups aren't cached in those. Therefore, both
+        // runs resolve the name anew.
+        if ((isTranslation || isNaN) && shadowedByObjectOrContextProperty) {
             QEXPECT_FAIL("",
                          isNaN ? "NaN is not folded (\"Nan\" typo in the code generator) and "
                                  "QQmlContextWrapper::getPropertyAndBase() searches all scopes and "
                                  "contexts before the global object"
                                : "QQmlContextWrapper::getPropertyAndBase() searches all scopes and "
                                  "contexts before the translation functions",
-                         Abort);
-        } else if (run == 1 && (global.builtIn & Global) && firstShadows.isEmpty()
-                   && shadowedByObjectOrContextProperty) {
-            QEXPECT_FAIL("",
-                         "The cached lookup in the global object doesn't check the scope object, "
-                         "context object, and context properties. See "
-                         "QQmlContextWrapper::lookupInGlobalObject()",
                          Abort);
         }
         QCOMPARE(result.toString(),
@@ -8269,13 +8228,6 @@ void tst_QmlCppCodegen::unqualifiedScriptStringId()
         QQmlExpression expression(script, context, root.get());
         const QVariant result = expression.evaluate();
         QVERIFY2(!expression.hasError(), qPrintable(expression.error().toString()));
-        if (context == componentContext && !firstInComponentContext) {
-            QEXPECT_FAIL("",
-                         "The cached lookup in the parent context hierarchy doesn't check the "
-                         "ids of the immediate context. "
-                         "See QQmlContextWrapper::lookupInParentContextHierarchy()",
-                         Abort);
-        }
         QCOMPARE(result.value<QObject *>(), named);
     }
 }
