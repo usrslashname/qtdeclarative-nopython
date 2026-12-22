@@ -129,45 +129,6 @@ bool QQmlJSLookupSignaturesRecorder::isUnnamedCompositeType(const QQmlJSScope::C
     return type->isComposite() && !type->isFileRootComponent() && !type->isInlineComponent();
 }
 
-// On the MetaObject, signals come before regular functions
-static int ownRegularMethodCountBeforeIndex(const QQmlJSScope::ConstPtr &type, int index)
-{
-    const auto &ms = type->ownMethods();
-    return std::count_if(ms.cbegin(), ms.cend(), [&](const QQmlJSMetaMethod &m) {
-        Q_ASSERT(m.isConstructor() || m.methodIndex() != QQmlJSMetaMethod::RelativeFunctionIndex::Invalid);
-        return m.methodType() != QQmlSA::MethodType::Signal && !m.isConstructor()
-                && int(m.methodIndex()) < index;
-    });
-}
-
-// On the MetaObject, signals come before regular functions
-static int ownSignalCountAfterIndex(const QQmlJSScope::ConstPtr &type, int index)
-{
-    const auto &ms = type->ownMethods();
-    return std::count_if(ms.cbegin(), ms.cend(), [&](const QQmlJSMetaMethod &m) {
-        Q_ASSERT(m.isConstructor() || m.methodIndex() != QQmlJSMetaMethod::RelativeFunctionIndex::Invalid);
-        return m.methodType() == QQmlSA::MethodType::Signal && int(m.methodIndex()) > index;
-    });
-}
-
-// On the MetaObject, regular properties come before aliases
-static int ownAliasCountBeforeIndex(const QQmlJSScope::ConstPtr &type, int index)
-{
-    const auto &ps = type->ownProperties();
-    return std::count_if(ps.cbegin(), ps.cend(), [&](const auto &p) {
-        return p.isAlias() && p.index() < index;
-    });
-}
-
-// On the MetaObject, regular properties come before aliases
-static int ownRegularPropertyCountAfterIndex(const QQmlJSScope::ConstPtr &type, int index)
-{
-    const auto &ps = type->ownProperties();
-    return std::count_if(ps.cbegin(), ps.cend(), [&](const auto &p) {
-        return !p.isAlias() && p.index() > index;
-    });
-}
-
 bool QQmlJSLookupSignaturesRecorder::recordPropertyLookup(const QQmlJSScope::ConstPtr &base,
                                                           const QQmlJSMetaProperty &property)
 {
@@ -192,10 +153,7 @@ bool QQmlJSLookupSignaturesRecorder::recordPropertyLookup(const QQmlJSScope::Con
     PropertySignature propertySignature;
     CHECKED_OPT_ASSIGN(propertySignature.type, type(property.type()))
 
-    // Compiler indexes follow document order. On the MO, aliases come after regular properties.
-    propertySignature.relativeIndex = property.isAlias()
-            ? property.index() + ownRegularPropertyCountAfterIndex(owner, property.index())
-            : property.index() - ownAliasCountBeforeIndex(owner, property.index());
+    propertySignature.relativeIndex = property.index();
 
     Lookup lookup;
     CHECKED_OPT_ASSIGN(lookup.base, type(base))
@@ -225,19 +183,15 @@ bool QQmlJSLookupSignaturesRecorder::recordMethodLookup(const QQmlJSScope::Const
 
     MethodSignature methodSignature;
 
-    if (method.methodType() == QQmlSA::MethodType::Signal) {
-        methodSignature.isSignal = IsSignal::Yes;
-        int index = int(method.methodIndex());
-        methodSignature.relativeIndex = index - ownRegularMethodCountBeforeIndex(owner, index);
-    } else {
-        methodSignature.isSignal = IsSignal::No;
-        int index = int(method.methodIndex());
-        methodSignature.relativeIndex = index + ownSignalCountAfterIndex(owner, index);
-    }
+    methodSignature.isSignal =
+            method.methodType() == QQmlSA::MethodType::Signal ? IsSignal::Yes : IsSignal::No;
+    Q_ASSERT(method.methodIndex() != QQmlJSMetaMethod::RelativeFunctionIndex::Invalid);
+    methodSignature.relativeIndex = int(method.methodIndex());
 
     methodSignature.types.push_back({});
     CHECKED_OPT_ASSIGN(methodSignature.types.back(), type(method.returnType()))
-    for (const auto &param : method.parameters()) {
+    const auto &params = method.parameters();
+    for (const auto &param : params) {
         methodSignature.paramNames.push_back(param.name());
         methodSignature.types.push_back({});
         CHECKED_OPT_ASSIGN(methodSignature.types.back(), type(param.type()))

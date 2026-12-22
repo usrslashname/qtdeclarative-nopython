@@ -57,7 +57,7 @@ QT_BEGIN_NAMESPACE
     \qmlsignal QtQuick.Controls::Dial::moved()
 
     This signal is emitted when the dial has been interactively moved
-    by the user by either touch, mouse, or keys.
+    by the user by either touch, mouse, keys, or screen reader.
 */
 
 /*!
@@ -1020,33 +1020,6 @@ void QQuickDial::accessibilityActiveChanged(bool active)
     Q_D(QQuickDial);
     if (active)
         setAccessibleProperty("pressed", d->pressed);
-}
-
-void QQuickDial::accessibilityIncrease()
-{
-    Q_D(QQuickDial);
-    const qreal oldValue = d->value;
-    increase();
-    if (!qFuzzyCompare(d->value, oldValue))
-        emit moved();
-}
-
-void QQuickDial::accessibilityDecrease()
-{
-    Q_D(QQuickDial);
-    const qreal oldValue = d->value;
-    decrease();
-    if (!qFuzzyCompare(d->value, oldValue))
-        emit moved();
-}
-
-void QQuickDial::accessibilitySetValue(qreal value)
-{
-    Q_D(QQuickDial);
-    const qreal oldValue = d->value;
-    setValue(value);
-    if (!qFuzzyCompare(d->value, oldValue))
-        emit moved();
 }
 
 QAccessible::Role QQuickDial::accessibleRole() const

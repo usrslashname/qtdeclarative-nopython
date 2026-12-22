@@ -25,6 +25,7 @@
 
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qmutex.h>
+#include <QtCore/qplugin.h>
 #include <QtCore/qrandom.h>
 #include <QtCore/qtimer.h>
 
@@ -36,6 +37,10 @@
 #include <QtCore/qscopeguard.h>
 
 #include <algorithm>
+
+#ifdef SLOW_IS_STATIC_PLUGIN
+Q_IMPORT_PLUGIN(SlowPlugin)
+#endif
 
 class tst_QQMLTypeLoader : public QQmlDataTest
 {
@@ -873,7 +878,7 @@ void tst_QQMLTypeLoader::signalHandlersAreCompatible()
     // make sure that units really come from different places (the machinery
     // could in theory be smart enough to figure the qmlcachegen cached
     // version), fairly questionable check but better than nothing
-#if defined(Q_OS_ANDROID) || defined(Q_OS_HARMONY)
+#if defined(Q_OS_ANDROID) || defined(Q_OS_HARMONY) || defined(Q_OS_VXWORKS)
     QSKIP("Test data is embedded as qrc resources on this platform");
 #endif
     QVERIFY(unitFromCachegen->url() != unitFromTypeCompiler->url());
