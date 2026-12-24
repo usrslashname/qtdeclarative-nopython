@@ -468,7 +468,7 @@ bool QQmlDomAstCreatorBase::visit(AST::UiPublicMember *el)
             if (args->type) {
                 if (args->colonToken.isValid())
                     FileLocations::addRegion(argLocs, ColonTokenRegion, args->colonToken);
-                FileLocations::addRegion(argLocs, TypeIdentifierRegion, args->propertyTypeToken);
+                FileLocations::addRegion(argLocs, TypeIdentifierRegion, args->propertyTypeToken());
             }
             args = args->next;
         }
@@ -507,7 +507,7 @@ bool QQmlDomAstCreatorBase::visit(AST::UiPublicMember *el)
         FileLocations::addRegion(nodeStack.last().fileLocations, IdentifierRegion,
                                  el->identifierToken);
         FileLocations::addRegion(nodeStack.last().fileLocations, TypeIdentifierRegion,
-                                 el->typeToken);
+                                 el->typeToken());
         FileLocations::addRegion(nodeStack.last().fileLocations, ColonTokenRegion, el->colonToken);
         if (el->typeModifierToken.isValid())
             FileLocations::addRegion(nodeStack.last().fileLocations, TypeModifierRegion, el->typeModifierToken);

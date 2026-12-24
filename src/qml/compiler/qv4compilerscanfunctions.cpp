@@ -586,7 +586,9 @@ bool ScanFunctions::visit(Catch *ast)
     _context->caughtVariable = caughtVar;
     if (_context->isStrict &&
         (caughtVar == QLatin1String("eval") || caughtVar == QLatin1String("arguments"))) {
-        _cg->throwSyntaxError(ast->identifierToken, QStringLiteral("Catch variable name may not be eval or arguments in strict mode"));
+        _cg->throwSyntaxError(
+                ast->patternElement->firstSourceLocation(),
+                QStringLiteral("Catch variable name may not be eval or arguments in strict mode"));
         return false;
     }
     Node::accept(ast->patternElement, this);
@@ -668,7 +670,7 @@ bool ScanFunctions::enterFunction(
     if (formals && formals->containsName(QStringLiteral("arguments")))
         _context->usesArgumentsObject = Context::UsesArgumentsObject::NotUsed;
     if (expr) {
-        if (expr->isArrowFunction)
+        if (expr->arrowToken.isValid())
             _context->isArrowFunction = true;
         else if (expr->isGenerator)
             _context->isGenerator = true;

@@ -1096,13 +1096,16 @@ bool Codegen::visit(ClassExpression *ast)
     ControlFlowBlock controlFlow(this, ast);
 
     for (auto *member = ast->elements; member; member = member->next) {
+        // A lone semicolon between members names no property.
+        if (!member->property)
+            continue;
         PatternProperty *p = member->property;
         FunctionExpression *f = p->initializer->asFunctionDefinition();
         Q_ASSERT(f);
         AST::ComputedPropertyName *cname = AST::cast<ComputedPropertyName *>(p->name);
         if (cname) {
             ++nComputedNames;
-            if (member->isStatic)
+            if (member->staticToken.isValid())
                 ++nStaticComputedNames;
         }
         QString name = p->name->asString();
@@ -1114,7 +1117,7 @@ bool Codegen::visit(ClassExpression *ast)
             type = Compiler::Class::Method::Setter;
         Compiler::Class::Method m{ nameIndex, type, static_cast<uint>(defineFunction(name, f, f->formals, f->body)) };
 
-        if (member->isStatic) {
+        if (member->staticToken.isValid()) {
             if (name == QStringLiteral("prototype")) {
                 throwSyntaxError(ast->firstSourceLocation(), QLatin1String("Cannot declare a static method named 'prototype'."));
                 return false;
@@ -1159,6 +1162,8 @@ bool Codegen::visit(ClassExpression *ast)
     int currentNonStaticName = computedNames + nStaticComputedNames;
 
     for (auto *member = ast->elements; member; member = member->next) {
+        if (!member->property)
+            continue;
         AST::ComputedPropertyName *cname = AST::cast<AST::ComputedPropertyName *>(member->property->name);
         if (!cname)
             continue;
@@ -1167,7 +1172,8 @@ bool Codegen::visit(ClassExpression *ast)
         Reference computedName = expression(cname->expression);
         if (hasError())
             return false;
-        computedName.storeOnStack(member->isStatic ? currentStaticName++ : currentNonStaticName++);
+        computedName.storeOnStack(
+                member->staticToken.isValid() ? currentStaticName++ : currentNonStaticName++);
     }
 
     Instruction::CreateClass createClass;
@@ -3383,7 +3389,7 @@ bool Codegen::visit(YieldExpression *ast)
 
     Reference acc = Reference::fromAccumulator(this);
 
-    if (ast->isYieldStar) {
+    if (ast->starToken.isValid()) {
         Reference iterator = Reference::fromStackSlot(this);
         Reference lhsValue = Reference::fromConst(this, Encode::undefined()).storeOnStack();
 

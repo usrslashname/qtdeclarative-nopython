@@ -7,6 +7,7 @@
 #include <QtCore/qfileinfo.h>
 #include <QtCore/qdir.h>
 #include <QtCore/qdiriterator.h>
+#include <QtCore/qtemporarydir.h>
 #include <QtCore/qurl.h>
 #include <QtCore/qlibraryinfo.h>
 #include <QtCore/qscopedpointer.h>
@@ -135,9 +136,12 @@ private Q_SLOTS:
     void autoImportVersion();
     void autoImportImplicitDirectory();
     void autoImportMoreSpecificVersion();
+    void autoImportFromModuleWithoutVersions_data();
+    void autoImportFromModuleWithoutVersions();
     void weakPointers();
     void importDirectoryCreatesUnreachableScopes();
     void memberIndexesMatchMetaObject();
+    void importDirectoryRehashSeenQmldirs();
 
 public:
     tst_qqmljsscope()
@@ -1360,6 +1364,97 @@ void tst_qqmljsscope::autoImportMoreSpecificVersion()
     QCOMPARE(thing->filePath(), importPath + u"/Target/Thing20.qml"_s);
 }
 
+void tst_qqmljsscope::autoImportFromModuleWithoutVersions_data()
+{
+    QTest::addColumn<QString>("module");
+    QTest::addColumn<QTypeRevision>("version");
+    QTest::addColumn<bool>("moduleFound");
+    QTest::addColumn<QString>("expectedFile");
+    QTest::addColumn<QString>("dependencyFailure");
+
+    const QTypeRevision none;
+    const QTypeRevision v2 = QTypeRevision::fromMajorVersion(2);
+    const QTypeRevision v20 = QTypeRevision::fromVersion(2, 0);
+    const QTypeRevision v3 = QTypeRevision::fromMajorVersion(3);
+
+    // No plugin, no components, but imports: The engine treats it as pure redirection and
+    // accepts any version.
+    QTest::addRow("redirect") << u"Redirect"_s << none << true << u"Target/Thing25.qml"_s
+                              << QString();
+    QTest::addRow("redirect 2") << u"Redirect"_s << v2 << true << u"Target/Thing25.qml"_s
+                                << QString();
+    QTest::addRow("redirect 2.0") << u"Redirect"_s << v20 << true << u"Target/Thing20.qml"_s
+                                  << QString();
+
+    // Like the engine, fail the import if an "auto" import cannot satisfy the version.
+    QTest::addRow("redirect 3") << u"Redirect"_s << v3 << false << QString()
+                                << u"Failed to import Target 3, which is imported by Redirect."_s;
+
+    // Default imports stand in for the imports a plugin registers at run time. If we follow
+    // them, their failure is the failure of the importing module, as in the engine.
+    QTest::addRow("default redirect 2.0")
+            << u"DefaultRedirect"_s << v20 << true << u"Target/Thing20.qml"_s << QString();
+    QTest::addRow("default redirect 3")
+            << u"DefaultRedirect"_s << v3 << false << QString()
+            << u"Failed to import Target 3, which is imported by DefaultRedirect."_s;
+
+    // A plugin, but neither "export" entries nor versioned types: The engine would check the
+    // versions registered by the plugin. Trust the import.
+    QTest::addRow("legacy plugin")
+            << u"LegacyPlugin"_s << none << true << u"Target/Thing25.qml"_s << QString();
+    QTest::addRow("legacy plugin 2")
+            << u"LegacyPlugin"_s << v2 << true << u"Target/Thing25.qml"_s << QString();
+    QTest::addRow("legacy plugin 2.0")
+            << u"LegacyPlugin"_s << v20 << true << u"Target/Thing20.qml"_s << QString();
+    QTest::addRow("legacy plugin 3")
+            << u"LegacyPlugin"_s << v3 << false << QString()
+            << u"Failed to import Target 3, which is imported by LegacyPlugin."_s;
+
+    // A plugin with "export" entries: Those are the versions the plugin registers.
+    QTest::addRow("plugin with versions 2")
+            << u"PluginWithVersions"_s << v2 << false << QString() << QString();
+
+    // Nothing at all: reject this.
+    QTest::addRow("empty") << u"Empty"_s << none << false << QString() << QString();
+}
+
+void tst_qqmljsscope::autoImportFromModuleWithoutVersions()
+{
+    QFETCH(const QString, module);
+    QFETCH(const QTypeRevision, version);
+    QFETCH(const bool, moduleFound);
+    QFETCH(const QString, expectedFile);
+    QFETCH(const QString, dependencyFailure);
+
+    const QString importPath = testFile(u"autoImportRedirect"_s);
+    QQmlJSImporter importer({ importPath }, nullptr, UseOptionalImports);
+    const auto imported = importer.importModule(module, quint8(QQmlJS::PrecedenceValues::Default),
+                                                QString(), version);
+
+    const QString failure = u"Failed to import "_s + module;
+    const bool failed = std::any_of(imported.warnings().begin(), imported.warnings().end(),
+                                    [&](const QQmlJS::DiagnosticMessage &warning) {
+                                        return warning.message.startsWith(failure);
+                                    });
+    QCOMPARE(failed, !moduleFound);
+
+    if (!dependencyFailure.isEmpty()) {
+        QVERIFY(std::any_of(imported.warnings().begin(), imported.warnings().end(),
+                            [&](const QQmlJS::DiagnosticMessage &warning) {
+                                return warning.message == dependencyFailure;
+                            }));
+    }
+
+    const QQmlJSScope::ConstPtr thing = imported.type(u"Thing"_s).scope;
+    if (expectedFile.isEmpty()) {
+        QVERIFY(!thing);
+        return;
+    }
+
+    QVERIFY(thing);
+    QCOMPARE(thing->filePath(), importPath + u'/' + expectedFile);
+}
+
 void tst_qqmljsscope::weakPointers()
 {
     // linting scenario from QTBUG-146688, where grouped properties types disappeared when linting
@@ -1467,6 +1562,80 @@ void tst_qqmljsscope::memberIndexesMatchMetaObject()
         if (QTest::currentTestFailed())
             return;
     }
+}
+
+void tst_qqmljsscope::importDirectoryRehashSeenQmldirs()
+{
+    // QTBUG-154041: importHelper() used to pass a reference into m_seenQmldirFilesAndDirectories
+    // to setupImport(), which calls importDependencies(). When loading enough unseen dependencies
+    // to rehash m_seenQmldirFilesAndDirectories, that reference dangled.
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const auto writeFile = [](const QString &path, const QByteArray &content) {
+        if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+            return false;
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
+            return false;
+        return file.write(content) == content.size();
+    };
+
+    const QString mainQmlPath = QDir::cleanPath(tempDir.filePath(u"qml/Repro/Main.qml"_s));
+    QVERIFY(writeFile(mainQmlPath, "import QtQml\nQtObject { property int answer: 42 }\n"));
+
+    const QString depThingQmlPath = QDir::cleanPath(tempDir.filePath(u"qml/Dep99/DepThing.qml"_s));
+    QVERIFY(writeFile(depThingQmlPath, "import QtQml\nQtObject {}\n"));
+
+    QByteArray reproQmldir = "module Repro\nexport 1.0\n";
+    constexpr int dependencyCount = 100;
+    for (int i = 0; i < dependencyCount; ++i) {
+        const QString depName = u"Dep%1"_s.arg(i);
+        QByteArray depQmldir = "module " + depName.toUtf8() + "\nexport 1.0\n";
+        if (i == dependencyCount - 1) {
+            depQmldir += "DepThing 1.0 DepThing.qml\n";
+            reproQmldir += "import " + depName.toUtf8() + "\n";
+        } else {
+            reproQmldir += "depends " + depName.toUtf8() + "\n";
+        }
+        QVERIFY(writeFile(QDir::cleanPath(tempDir.filePath(u"qml/"_s + depName + u"/qmldir"_s)),
+                          depQmldir));
+    }
+    reproQmldir += "prefer :/qt/qml/Repro/\nMain 1.0 Main.qml\n";
+
+    const QString reproQmldirPath = QDir::cleanPath(tempDir.filePath(u"qml/Repro/qmldir"_s));
+    QVERIFY(writeFile(reproQmldirPath, reproQmldir));
+
+    const QString qmldirQrcPath = QDir::cleanPath(tempDir.filePath(u"qmldir.qrc"_s));
+    QVERIFY(writeFile(qmldirQrcPath,
+                      "<RCC>\n"
+                      "  <qresource prefix=\"/qt/qml/Repro\">\n"
+                      "    <file alias=\"qmldir\">" + reproQmldirPath.toUtf8() + "</file>\n"
+                      "  </qresource>\n"
+                      "</RCC>\n"));
+
+    const QString qmlQrcPath = QDir::cleanPath(tempDir.filePath(u"qml.qrc"_s));
+    QVERIFY(writeFile(qmlQrcPath,
+                      "<RCC>\n"
+                      "  <qresource prefix=\"/qt/qml/Repro/\">\n"
+                      "    <file alias=\"Main.qml\">" + mainQmlPath.toUtf8() + "</file>\n"
+                      "  </qresource>\n"
+                      "</RCC>\n"));
+
+    QQmlJSResourceFileMapper mapper({ qmldirQrcPath, qmlQrcPath });
+    QQmlJSImporter importer(
+            { QDir::cleanPath(tempDir.filePath(u"qml"_s)),
+              QLibraryInfo::path(QLibraryInfo::QmlImportsPath) },
+            &mapper);
+
+    const auto qmldirWarnings = importer.importQmldirs({ reproQmldirPath });
+    QVERIFY(qmldirWarnings.isEmpty());
+
+    const auto imported = importer.importDirectory(
+            u":/qt/qml/Repro"_s, quint8(QQmlJS::PrecedenceValues::Default));
+    QVERIFY(imported.warnings().isEmpty());
+    QVERIFY(imported.hasType(u"Main"_s));
+    QVERIFY(imported.hasType(u"DepThing"_s));
 }
 
 QTEST_MAIN(tst_qqmljsscope)

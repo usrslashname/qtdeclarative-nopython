@@ -187,7 +187,6 @@ public:
         Kind_SwitchStatement,
         Kind_TemplateLiteral,
         Kind_TaggedTemplate,
-        Kind_TypeExpression,
         Kind_ThisExpression,
         Kind_ThrowStatement,
         Kind_TildeExpression,
@@ -457,26 +456,6 @@ public:
     SourceLocation rparenToken;
 };
 
-
-class QML_PARSER_EXPORT TypeExpression : public ExpressionNode
-{
-public:
-    QQMLJS_DECLARE_AST_NODE(TypeExpression)
-    TypeExpression(Type *t) : m_type(t) { kind = K; }
-
-    void accept0(BaseVisitor *visitor) override;
-
-    SourceLocation firstSourceLocation() const override {
-        return m_type->firstSourceLocation();
-    }
-
-    SourceLocation lastSourceLocation() const override {
-        return m_type->lastSourceLocation();
-    }
-
-    Type *m_type;
-};
-
 class QML_PARSER_EXPORT ThisExpression: public LeftHandSideExpression
 {
 public:
@@ -642,6 +621,7 @@ public:
     // attributes:
     QTypeRevision version;
     SourceLocation majorToken;
+    SourceLocation dotToken;
     SourceLocation minorToken;
 };
 
@@ -784,6 +764,7 @@ public:
 // attributes
     PatternPropertyList *properties = nullptr;
     SourceLocation lbraceToken;
+    SourceLocation commaToken;
     SourceLocation rbraceToken;
 };
 
@@ -975,7 +956,11 @@ public:
     virtual QList<DiagnosticMessage> warningsForAssignments() const;
 
     SourceLocation firstSourceLocation() const override
-    { return identifierToken.isValid() ? identifierToken : (bindingTarget ? bindingTarget->firstSourceLocation() : initializer->firstSourceLocation()); }
+    {
+        if (spreadToken.isValid())
+            return spreadToken;
+        return identifierToken.isValid() ? identifierToken : (bindingTarget ? bindingTarget->firstSourceLocation() : initializer->firstSourceLocation());
+    }
 
     SourceLocation lastSourceLocation() const override
     { return initializer ? initializer->lastSourceLocation() : (bindingTarget ? bindingTarget->lastSourceLocation() : (typeAnnotation ? typeAnnotation->lastSourceLocation() : identifierToken)); }
@@ -991,6 +976,7 @@ public:
     virtual void boundNames(BoundNames *names);
 
 // attributes
+    SourceLocation spreadToken;
     SourceLocation identifierToken;
     SourceLocation equalToken;
     QStringView bindingIdentifier;
@@ -1047,6 +1033,7 @@ public:
     PatternElement *element = nullptr;
     PatternElementList *next;
     SourceLocation commaToken;
+    SourceLocation trailingCommaToken;
 };
 
 class QML_PARSER_EXPORT PatternProperty : public PatternElement
@@ -1068,8 +1055,7 @@ public:
 
     void accept0(BaseVisitor *visitor) override;
 
-    SourceLocation firstSourceLocation() const override
-    { return name->firstSourceLocation(); }
+    SourceLocation firstSourceLocation() const override;
     SourceLocation lastSourceLocation() const override
     {
         SourceLocation loc = PatternElement::lastSourceLocation();
@@ -1082,6 +1068,7 @@ public:
 
 // attributes
     PropertyName *name;
+    SourceLocation getSetToken;
     SourceLocation colonToken;
 };
 
@@ -1122,6 +1109,8 @@ public:
 
     PatternProperty *property;
     PatternPropertyList *next;
+    SourceLocation commaToken;
+    SourceLocation trailingCommaToken;
 };
 
 class QML_PARSER_EXPORT IdentifierPropertyName: public PropertyName
@@ -1186,13 +1175,15 @@ public:
     QString asString() const override { return QString(); }
 
     SourceLocation firstSourceLocation() const override
-    { return expression->firstSourceLocation(); }
+    { return lbracketToken; }
 
     SourceLocation lastSourceLocation() const override
-    { return expression->lastSourceLocation(); }
+    { return rbracketToken; }
 
 // attributes
     ExpressionNode *expression;
+    SourceLocation lbracketToken;
+    SourceLocation rbracketToken;
 };
 
 
@@ -1382,6 +1373,7 @@ public:
     ArgumentList *next;
     SourceLocation commaToken;
     SourceLocation spreadToken;
+    SourceLocation trailingCommaToken;
 };
 
 class QML_PARSER_EXPORT PostIncrementExpression: public ExpressionNode
@@ -1809,11 +1801,12 @@ public:
     { return declarationKindToken; }
 
     SourceLocation lastSourceLocation() const override
-    { return declarations->lastSourceLocation(); }
+    { return semicolonToken.isValid() ? semicolonToken : declarations->lastSourceLocation(); }
 
 // attributes
     VariableDeclarationList *declarations;
     SourceLocation declarationKindToken;
+    SourceLocation semicolonToken;
 };
 
 class QML_PARSER_EXPORT EmptyStatement: public Statement
@@ -2101,8 +2094,8 @@ public:
 
 // attributes
     ExpressionNode *expression;
-    bool isYieldStar = false;
     SourceLocation yieldToken;
+    SourceLocation starToken;
 };
 
 class QML_PARSER_EXPORT WithStatement: public Statement
@@ -2334,7 +2327,6 @@ public:
     Block *statement;
     SourceLocation catchToken;
     SourceLocation lparenToken;
-    SourceLocation identifierToken;
     SourceLocation rparenToken;
 };
 
@@ -2411,8 +2403,7 @@ public:
 
     void accept0(BaseVisitor *visitor) override;
 
-    SourceLocation firstSourceLocation() const override
-    { return functionToken; }
+    SourceLocation firstSourceLocation() const override;
 
     SourceLocation lastSourceLocation() const override
     { return rbraceToken; }
@@ -2421,7 +2412,6 @@ public:
 
 // attributes
     QStringView name;
-    bool isArrowFunction = false;
     bool isGenerator = false;
     FormalParameterList *formals;
     StatementList *body;
@@ -2432,6 +2422,7 @@ public:
     SourceLocation identifierToken;
     SourceLocation lparenToken;
     SourceLocation rparenToken;
+    SourceLocation arrowToken;
     SourceLocation lbraceToken;
     SourceLocation rbraceToken;
 };
@@ -2559,6 +2550,7 @@ public:
     ClassElementList *elements;
     SourceLocation classToken;
     SourceLocation identifierToken;
+    SourceLocation extendsToken;
     SourceLocation lbraceToken;
     SourceLocation rbraceToken;
 };
@@ -2581,11 +2573,20 @@ class QML_PARSER_EXPORT ClassElementList : public Node
 public:
     QQMLJS_DECLARE_AST_NODE(ClassElementList)
 
-    ClassElementList(PatternProperty *property, bool isStatic)
-        : isStatic(isStatic), property(property)
+    ClassElementList(PatternProperty *property)
+        : property(property)
     {
         kind = K;
         next = this;
+    }
+
+    // A lone semicolon between class members, which names no property.
+    explicit ClassElementList(SourceLocation semicolonToken)
+        : property(nullptr)
+    {
+        kind = K;
+        next = this;
+        this->semicolonToken = semicolonToken;
     }
 
     ClassElementList *append(ClassElementList *n) {
@@ -2597,20 +2598,25 @@ public:
     void accept0(BaseVisitor *visitor) override;
 
     SourceLocation firstSourceLocation() const override
-    { return property->firstSourceLocation(); }
+    {
+        if (staticToken.isValid())
+            return staticToken;
+        return property ? property->firstSourceLocation() : semicolonToken;
+    }
 
     SourceLocation lastSourceLocation() const override
     {
         if (next)
             return next->lastSourceLocation();
-        return property->lastSourceLocation();
+        return property ? property->lastSourceLocation() : semicolonToken;
     }
 
     ClassElementList *finish();
 
-    bool isStatic;
+    SourceLocation staticToken;
     ClassElementList *next;
     PatternProperty *property;
+    SourceLocation semicolonToken;
 };
 
 class QML_PARSER_EXPORT Program: public Node
@@ -2699,15 +2705,16 @@ public:
     void accept0(BaseVisitor *visitor) override;
 
     SourceLocation firstSourceLocation() const override
-    { return importSpecifierToken; }
+    {
+        return importSpecifier->firstSourceLocation();
+    }
 
     SourceLocation lastSourceLocation() const override
     {
-        return lastListElement(this)->importSpecifierToken;
+        return lastListElement(this)->importSpecifier->lastSourceLocation();
     }
 
 // attributes
-    SourceLocation importSpecifierToken;
     ImportSpecifier *importSpecifier;
     ImportsList *next = this;
 };
@@ -3190,6 +3197,7 @@ public:
 
     QStringView value;
     UiPragmaValueList *next;
+    SourceLocation commaToken; // The comma that precedes this value
     SourceLocation location;
 };
 
@@ -3238,6 +3246,7 @@ public:
 
     QStringView name;
     SourceLocation requiredToken;
+    SourceLocation identifierToken;
     SourceLocation semicolonToken;
 };
 
@@ -3405,7 +3414,9 @@ public:
     void accept0(BaseVisitor *) override;
 
     SourceLocation firstSourceLocation() const override
-    { return colonToken.isValid() ? identifierToken : propertyTypeToken; }
+    {
+        return colonToken.isValid() ? identifierToken : type->firstSourceLocation();
+    }
 
     SourceLocation lastSourceLocation() const override
     {
@@ -3415,8 +3426,10 @@ public:
 
     SourceLocation lastOwnSourceLocation() const
     {
-        return (colonToken.isValid() ? propertyTypeToken : identifierToken);
+        return colonToken.isValid() ? type->lastSourceLocation() : identifierToken;
     }
+
+    SourceLocation propertyTypeToken() const { return type->firstSourceLocation(); }
 
     inline UiParameterList *finish ()
     {
@@ -3430,7 +3443,6 @@ public:
     QStringView name;
     UiParameterList *next;
     SourceLocation commaToken;
-    SourceLocation propertyTypeToken;
     SourceLocation identifierToken;
     SourceLocation colonToken;
 };
@@ -3516,7 +3528,7 @@ public:
       if (binding)
           return binding->lastSourceLocation();
       if (statement)
-          return statement->lastSourceLocation();
+          return semicolonToken.isValid() ? semicolonToken : statement->lastSourceLocation();
 
       return semicolonToken;
     }
@@ -3574,6 +3586,12 @@ public:
         hasAttributes = false;
     }
 
+    SourceLocation typeToken() const
+    {
+        Q_ASSERT(type == Property);
+        return memberType->firstSourceLocation();
+    }
+
 // attributes
     enum : bool { Signal, Property } type;
     bool hasAttributes = false;
@@ -3585,7 +3603,8 @@ public:
     UiParameterList *parameters;
     // TODO: merge source locations
     SourceLocation typeModifierToken;
-    SourceLocation typeToken;
+    SourceLocation lAngleBracketToken;
+    SourceLocation rAngleBracketToken;
     SourceLocation identifierToken;
     SourceLocation colonToken;
     SourceLocation semicolonToken;
@@ -3643,6 +3662,7 @@ public:
     UiObjectDefinition* component;
     SourceLocation componentToken;
     SourceLocation identifierToken;
+    SourceLocation colonToken;
 };
 
 class QML_PARSER_EXPORT UiSourceElement: public UiObjectMember
@@ -3766,6 +3786,7 @@ public:
     UiArrayMemberList *members;
     SourceLocation colonToken;
     SourceLocation lbracketToken;
+    SourceLocation trailingCommaToken;
     SourceLocation rbracketToken;
 };
 
@@ -3863,12 +3884,13 @@ public:
     void accept0(BaseVisitor *visitor) override;
 
     SourceLocation firstSourceLocation() const override
-    { return qualifiedTypeNameId->identifierToken; }
+    { return atToken.isValid() ? atToken : qualifiedTypeNameId->identifierToken; }
 
     SourceLocation lastSourceLocation() const override
     { return initializer->rbraceToken; }
 
 // attributes
+    SourceLocation atToken;
     UiQualifiedId *qualifiedTypeNameId;
     UiObjectInitializer *initializer;
 };

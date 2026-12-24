@@ -567,6 +567,7 @@ void QQmlJSImportVisitor::endVisit(UiProgram *)
     for (const auto &scope : std::as_const(m_objectBindingScopes)) {
         breakInheritanceCycles(scope);
         checkDeprecation(scope);
+        checkFinalBaseType(scope);
         checkForComponentTypeWithProperties(scope);
     }
 
@@ -575,6 +576,7 @@ void QQmlJSImportVisitor::endVisit(UiProgram *)
             continue; // We're going to check this one below.
         breakInheritanceCycles(scope);
         checkDeprecation(scope);
+        checkFinalBaseType(scope);
         checkForComponentTypeWithProperties(scope);
     }
 
@@ -582,6 +584,7 @@ void QQmlJSImportVisitor::endVisit(UiProgram *)
     for (const auto &scope : keys) {
         breakInheritanceCycles(scope);
         checkDeprecation(scope);
+        checkFinalBaseType(scope);
         checkForComponentTypeWithProperties(scope);
     }
 
@@ -1616,6 +1619,32 @@ void QQmlJSImportVisitor::breakInheritanceCycles(const QQmlJSScope::Ptr &origina
     }
 }
 
+void QQmlJSImportVisitor::checkFinalBaseType(const QQmlJSScope::ConstPtr &scope)
+{
+    // Like the engine, reject any object that needs its own metaobject on top of a final type:
+    // the root of an addressable document, an inline component, or an object with own members.
+    const auto isAddressableRoot = [&]() {
+        if (scope != m_exportedRootScope)
+            return false;
+        const QString fileName = QFileInfo(m_logger->filePath()).fileName();
+        return !fileName.isEmpty() && fileName.front().isUpper();
+    };
+    if (!isAddressableRoot() && !scope->isInlineComponent()
+            && scope->ownProperties().isEmpty() && scope->ownMethods().isEmpty()
+            && scope->ownEnumerations().isEmpty()) {
+        return;
+    }
+
+    for (QQmlJSScope::ConstPtr base = scope->baseType(); base; base = base->baseType()) {
+        if (base->isFinalType()) {
+            m_logger->log(u"Cannot derive from final type %1."_s.arg(
+                                  QQmlJSUtils::getScopeName(base, QQmlSA::ScopeType::QMLScope)),
+                          qmlPropertyOverride, scope->sourceLocation());
+            return;
+        }
+    }
+}
+
 void QQmlJSImportVisitor::checkDeprecation(const QQmlJSScope::ConstPtr &originalScope)
 {
     for (QQmlJSScope::ConstPtr scope = originalScope; scope; scope = scope->baseType()) {
@@ -2017,7 +2046,7 @@ bool QQmlJSImportVisitor::visit(UiPublicMember *publicMember)
         const QString propertyName = publicMember->name.toString();
         QString typeName = buildName(publicMember->memberType);
         if (typeName.contains(u'.') && typeName.front().isLower()) {
-            logLowerCaseImport(typeName, publicMember->typeToken, m_logger);
+            logLowerCaseImport(typeName, publicMember->typeToken(), m_logger);
         }
 
         QString aliasExpr;
@@ -2222,10 +2251,10 @@ void QQmlJSImportVisitor::visitFunctionExpressionHelper(QQmlJS::AST::FunctionExp
                 QQmlJSMetaMethod::RelativeFunctionIndex(m_currentScope->ownMethods().size()));
 
         if (m_currentScope->scopeType() != QQmlSA::ScopeType::QMLScope) {
-            // note: lambda methods have no identifier token
+            // note: lambda methods and object-literal methods have no identifier token
             const QQmlJS::SourceLocation functionLocation = fexpr->identifierToken.isValid()
                     ? fexpr->identifierToken
-                    : fexpr->functionToken;
+                    : fexpr->firstSourceLocation();
             safeInsertJSIdentifier(m_currentScope, name,
                                    { QQmlJSScope::JavaScriptIdentifier::LexicalScoped,
                                      functionLocation, method.returnTypeName(),
