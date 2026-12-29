@@ -928,24 +928,64 @@ void tst_qmlls_highlighting::rangeOverlapsWithSourceLocation()
     QVERIFY(overlaps == Utils::rangeOverlapsWithSourceLocation(sourceLocation, range));
 }
 
-void tst_qmlls_highlighting::updateResultID_data()
+void tst_qmlls_highlighting::rangeEqualsFilteredFull_data()
 {
-    QTest::addColumn<QByteArray>("currentId");
-    QTest::addColumn<QByteArray>("expectedNextId");
+    QTest::addColumn<QString>("filePath");
 
-    QTest::addRow("zero-to-one") << QByteArray("0") << QByteArray("1");
-    QTest::addRow("nine-to-ten") << QByteArray("9") << QByteArray("10");
-    QTest::addRow("nineteen-to-twenty") << QByteArray("19") << QByteArray("20");
-    QTest::addRow("twodigit-to-threedigit") << QByteArray("99") << QByteArray("100");
+    for (const char *fileName : { "objectAndComponent.qml", "properties.qml", "comments.qml",
+                                  "enums.qml", "methodAndSignal.qml" }) {
+        QTest::addRow("%s", fileName) << m_highlightingDataDir + u'/' + QLatin1StringView(fileName);
+    }
 }
 
-void tst_qmlls_highlighting::updateResultID()
+void tst_qmlls_highlighting::rangeEqualsFilteredFull()
 {
-    QFETCH(QByteArray, currentId);
-    QFETCH(QByteArray, expectedNextId);
+    using namespace QQmlJS::Dom;
+    QFETCH(QString, filePath);
 
-    Utils::updateResultID(currentId);
-    QCOMPARE(currentId, expectedNextId);
+    QFile f(filePath);
+    QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QString code = QString::fromUtf8(f.readAll());
+
+    DomItem fileItem;
+    auto envPtr = DomEnvironment::create({ QLibraryInfo::path(QLibraryInfo::Qml2ImportsPath) },
+                                         DomEnvironment::Option::SingleThreaded, Extended);
+    envPtr->loadFile(FileToLoad::fromMemory(envPtr, filePath, code),
+                     [&fileItem](Path, const DomItem &, const DomItem &newIt) {
+                         fileItem = newIt.fileObject();
+                     });
+    envPtr->loadPendingDependencies();
+    QVERIFY(fileItem);
+
+    const HighlightsContainer full = Utils::visitTokens(fileItem, std::nullopt);
+
+    const auto makeRanges = [&code](){
+        QList<HighlightsRange> ranges;
+        QList<int> lineStarts{ 0 };
+        for (int i = 0; i < code.size(); ++i) {
+            if (code.at(i) == u'\n')
+                lineStarts.append(i + 1);
+        }
+
+        // windows of whole lines
+        for (int first = 0; first < lineStarts.size(); ++first) {
+            for (int nLines : { 0, 1, 3, 10 }) {
+                const int last = std::min(int(lineStarts.size()) - 1, first + nLines);
+                ranges.append({ lineStarts[first], lineStarts[last] });
+            }
+        }
+        // small ranges starting in the middle of tokens
+        for (int start = 0; start < code.size(); start += 7)
+            ranges.append({ start, start + 3 });
+
+        return ranges;
+    };
+
+    for (const HighlightsRange &range : makeRanges()) {
+        const HighlightsContainer inRange = Utils::visitTokens(fileItem, range);
+        const HighlightsContainer expected = Utils::highlightsInRange(full, range);
+        QCOMPARE(inRange, expected);
+    }
 }
 
 void tst_qmlls_highlighting::computeDiff_data()

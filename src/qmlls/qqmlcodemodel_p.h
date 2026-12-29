@@ -31,7 +31,9 @@
 #include <QtQmlToolingSettings/private/qqmltoolingsettings_p.h>
 
 #include <functional>
+#include <map>
 #include <memory>
+#include <optional>
 
 QT_BEGIN_NAMESPACE
 class TextSynchronization;
@@ -55,12 +57,6 @@ class OpenDocument
 public:
     OpenDocumentSnapshot snapshot;
     std::shared_ptr<Utils::TextDocument> textDocument;
-};
-
-struct RegisteredSemanticTokens
-{
-    QByteArray resultId = "0";
-    QmlHighlighting::HighlightsContainer highlights;
 };
 
 struct ModuleSetting
@@ -151,8 +147,7 @@ public:
     void disableCMakeCalls();
     void tryEnableCMakeCalls(QProcessScheduler *scheduler);
 
-    RegisteredSemanticTokens &registeredTokens();
-    const RegisteredSemanticTokens &registeredTokens() const;
+    QmlHighlighting::SemanticTokensCache &semanticTokensCache(const QByteArray &url);
     QString documentationRootPath() const
     {
         QMutexLocker l(&m_mutex);
@@ -233,7 +228,8 @@ private:
     QHash<QString, QByteArray> m_path2url;
     QHash<QByteArray, OpenDocument> m_openDocuments;
     QFileSystemWatcher m_cppFileWatcher;
-    RegisteredSemanticTokens m_tokens;
+    std::unordered_map<QByteArray, QmlHighlighting::SemanticTokensCache>
+            m_cachedSemanticTokens; // per open document
     QString m_documentationRootPath;
     QSet<QString> m_ignoreForWatching;
     int m_nUpdateInProgress = 0;

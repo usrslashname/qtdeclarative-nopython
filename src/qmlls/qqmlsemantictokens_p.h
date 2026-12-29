@@ -20,8 +20,12 @@
 #include <QtLanguageServer/private/qlanguageserverspec_p.h>
 #include <QtQmlDom/private/qqmldomitem_p.h>
 
+#include <QtCore/qbytearray.h>
 #include <QtCore/qlist.h>
 #include <QtCore/qmap.h>
+
+#include <optional>
+#include <variant>
 
 QT_BEGIN_NAMESPACE
 
@@ -163,9 +167,10 @@ void addModifier(QLspSpecification::SemanticTokenModifiers modifier, int *baseMo
 bool rangeOverlapsWithSourceLocation(const QQmlJS::SourceLocation &loc, const HighlightsRange &r);
 QList<QLspSpecification::SemanticTokensEdit> computeDiff(const QList<unsigned> &,
                                                          const QList<unsigned> &);
-void updateResultID(QByteArray &resultID);
 HighlightsContainer visitTokens(const QQmlJS::Dom::DomItem &item,
                                 const std::optional<HighlightsRange> &range);
+HighlightsContainer highlightsInRange(const HighlightsContainer &highlights,
+                                      const HighlightsRange &range);
 void addHighlight(HighlightsContainer &out, const QQmlJS::SourceLocation &loc, QmlHighlightKind,
                     QmlHighlightModifiers = QmlHighlightModifier::None);
 void applyDiffs(HighlightsContainer &highlights, const QList<QQmlLSUtils::Diff> &diffs);
@@ -184,6 +189,7 @@ public:
     HighlightsContainer &highlights() { return m_highlights; }
 
 private:
+    bool isOutsideRange(const QQmlJS::Dom::DomItem &item) const;
     bool visitor(QQmlJS::Dom::Path, const QQmlJS::Dom::DomItem &item, bool);
     void highlightComment(const QQmlJS::Dom::DomItem &item);
     void highlightImport(const QQmlJS::Dom::DomItem &item);
@@ -206,6 +212,70 @@ private:
 private:
     HighlightsContainer m_highlights;
     std::optional<HighlightsRange> m_range;
+};
+
+// Version of the state that highlights were computed from, Tag tells which state it is
+template <typename Tag>
+struct Version
+{
+    explicit Version(int v) : version(v) { }
+    int version;
+    friend bool operator==(Version a, Version b) { return a.version == b.version; }
+};
+
+struct DomVersionTag;
+struct TextVersionTag;
+// Version of the Dom snapshot that highlights were computed from
+using DomVersion = Version<DomVersionTag>;
+// Version of the text that highlights were computed from
+using TextVersion = Version<TextVersionTag>;
+
+using DocumentVersion = std::variant<std::monostate, DomVersion, TextVersion>;
+// The highlights of one document state
+struct VersionedHighlights
+{
+    // The highlights of a valid document only depend on its Dom, thus DomVersion
+    // Those of an invalid document only on its text, thus TextVersion
+    DocumentVersion version; // empty state: higlights never reused
+    HighlightsContainer highlights;
+};
+
+// Semantic tokens state of one open document
+class SemanticTokensCache
+{
+    quint64 m_resultId = 0;
+    QList<unsigned> m_encodedTokens; // Encoded, every 5 int represents one token
+
+    // highlights of the last valid Dom, shifted to highlight the document while it is invalid
+    std::optional<VersionedHighlights> m_lastValid;
+    // highlights of the current document state, shared by full, delta and range requests
+    std::optional<VersionedHighlights> m_current;
+
+public:
+    const VersionedHighlights &recordLastValidVersionedHighlights(VersionedHighlights value)
+    {
+        return m_lastValid.emplace(std::move(value));
+    }
+    const std::optional<VersionedHighlights> &lastValidVersionedHighlights() const
+    {
+        return m_lastValid;
+    }
+    const VersionedHighlights &recordCurrentVersionedHighlights(VersionedHighlights value)
+    {
+        return m_current.emplace(std::move(value));
+    }
+    const std::optional<VersionedHighlights> &currentVersionedHighlights() const
+    {
+        return m_current;
+    }
+    void recordEncodedTokens(const QList<unsigned> &tokens)
+    {
+        ++m_resultId;
+        m_encodedTokens = tokens;
+    }
+
+    const QList<unsigned> &encodedTokens() const { return m_encodedTokens; }
+    QByteArray resultIdString() const { return QByteArray::number(m_resultId); }
 };
 
 } // namespace QmlHighlighting
